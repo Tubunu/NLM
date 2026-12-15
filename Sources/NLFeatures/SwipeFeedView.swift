@@ -6,9 +6,12 @@ struct SwipeFeedView: View {
 
     @State private var feedMode: SwipeFeedMode = .recommended
     @State private var feedLyricMode: LyricVisualMode = .amll
+    @State private var feedTracks: [Track] = []
+    @State private var isLoadingFeed = false
     @State private var showEQ = false
     @State private var showComments = false
     @State private var showSourceSwitch = false
+    @State private var showAddToPlaylist = false
 
     var body: some View {
         ZStack {
@@ -26,16 +29,55 @@ struct SwipeFeedView: View {
 
             rightActionRail
         }
+        .task {
+            if feedTracks.isEmpty {
+                await loadFeed(for: feedMode, autoPlay: false)
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 36)
                 .onEnded { value in
-                    if value.translation.height < -40 { audio.next() }
-                    else if value.translation.height > 40 { audio.previous() }
+                    if value.translation.height < -40 { advanceSwipe(1) }
+                    else if value.translation.height > 40 { advanceSwipe(-1) }
                 }
         )
         .sheet(isPresented: $showEQ) { EqualizerSheetView() }
         .sheet(isPresented: $showComments) { CommentsSheetView(track: audio.currentTrack) }
         .sheet(isPresented: $showSourceSwitch) { SourceSwitchResolverSheet() }
+        .sheet(isPresented: $showAddToPlaylist) { AddToPlaylistSheetView(track: audio.currentTrack) }
+    }
+
+    private func loadFeed(for mode: SwipeFeedMode, autoPlay: Bool) async {
+        isLoadingFeed = true
+        defer { isLoadingFeed = false }
+
+        var loaded: [Track] = []
+        switch mode {
+        case .recommended:
+            loaded = (await CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: "3778678", limit: 30))?.tracks.shuffled() ?? []
+        case .fresh:
+            loaded = (await CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: "3779629", limit: 30))?.tracks ?? []
+        case .familiar:
+            let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.favoritesPlaylistID)
+            loaded = favs.count >= 3 ? favs.shuffled() : ((await CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: "19723756", limit: 30))?.tracks ?? favs)
+        case .scene:
+            loaded = (await CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: "19723756", limit: 30))?.tracks ?? []
+        }
+
+        if !loaded.isEmpty {
+            feedTracks = loaded
+            if autoPlay, let first = loaded.first {
+                audio.playTrack(first, in: loaded)
+            }
+        }
+    }
+
+    private func advanceSwipe(_ delta: Int) {
+        if !feedTracks.isEmpty && !feedTracks.contains(where: { $0.songKey == audio.currentTrack.songKey }) {
+            audio.playTrack(feedTracks[0], in: feedTracks)
+            return
+        }
+        if delta > 0 { audio.next() } else { audio.previous() }
     }
 
     private var topModeBar: some View {
@@ -44,6 +86,7 @@ struct SwipeFeedView: View {
                 ForEach(SwipeFeedMode.allCases) { mode in
                     Button {
                         feedMode = mode
+                        Task { await loadFeed(for: mode, autoPlay: true) }
                     } label: {
                         Text(mode.rawValue)
                             .font(.system(size: 13.5, weight: feedMode == mode ? .bold : .medium))
@@ -70,37 +113,62 @@ struct SwipeFeedView: View {
     private var centerStage: some View {
         let idx = audio.activeLyricIndex
         let line = audio.currentLyrics.lines.indices.contains(idx) ? audio.currentLyrics.lines[idx] : nil
+        let nextLine = audio.currentLyrics.lines.indices.contains(idx + 1) ? audio.currentLyrics.lines[idx + 1] : nil
 
         return VStack(alignment: .leading, spacing: 18) {
-            AlbumArtworkView(track: audio.currentTrack, cornerRadius: 20)
-                .frame(width: 164, height: 164)
-                .shadow(color: .black.opacity(0.4), radius: 22, y: 12)
+            ZStack(alignment: .bottomTrailing) {
+                AlbumArtworkView(track: audio.currentTrack, cornerRadius: 20)
+                    .frame(width: 172, height: 172)
+                    .shadow(color: .black.opacity(0.4), radius: 22, y: 12)
+
+                if audio.isResolvingSource || audio.isBuffering || isLoadingFeed {
+                    ProgressView()
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .padding(8)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(audio.currentTrack.title)
                     .font(.system(size: 22, weight: .bold))
+                    .lineLimit(1)
                 Text("\(audio.currentTrack.artist) · \(audio.activeQuality.shortBadge)")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let notice = audio.activeSourceNotice {
+                    Text(notice)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(audio.needsSourceImportPrompt ? Color.accentColor : .secondary)
+                        .onTapGesture {
+                            if audio.needsSourceImportPrompt { onOpenSources() }
+                        }
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(line?.plainText ?? audio.currentTrack.title)
-                    .font(.system(size: 23, weight: .bold))
+                    .font(.system(size: 22, weight: .bold))
                     .lineSpacing(3)
                 if let trans = line?.translation {
                     Text(trans)
                         .font(.system(size: 13.5))
                         .foregroundStyle(.secondary)
+                } else if let nextText = nextLine?.plainText {
+                    Text(nextText)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Text("刷歌动效：\(feedLyricMode.rawValue)")
+                Text("\(feedMode.rawValue) · \(feedLyricMode.rawValue)")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
 
             HStack(spacing: 10) {
-                Button { audio.previous() } label: {
-                    Label("上一首推荐", systemImage: "chevron.up")
+                Button { advanceSwipe(-1) } label: {
+                    Label("上一首", systemImage: "chevron.up")
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -108,8 +176,17 @@ struct SwipeFeedView: View {
                 }
                 .buttonStyle(.plain)
 
-                Button { audio.next() } label: {
-                    Label("下一首推荐", systemImage: "chevron.down")
+                Button { audio.togglePlayPause() } label: {
+                    Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .nlLiquidGlass(in: Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                Button { advanceSwipe(1) } label: {
+                    Label("下一首", systemImage: "chevron.down")
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -125,13 +202,14 @@ struct SwipeFeedView: View {
     private var rightActionRail: some View {
         VStack {
             Spacer()
-            VStack(spacing: 14) {
+            VStack(spacing: 13) {
                 railButton(
                     icon: audio.isCurrentFavorite ? "heart.fill" : "heart",
                     tint: audio.isCurrentFavorite ? .red : .primary,
                     label: "收藏",
                     action: audio.toggleFavoriteCurrent
                 )
+                railButton(icon: "text.badge.plus", tint: .primary, label: "歌单") { showAddToPlaylist = true }
                 railButton(icon: "bubble.left", tint: .primary, label: "评论") { showComments = true }
                 railButton(icon: "arrow.triangle.swap", tint: .primary, label: "换源") { showSourceSwitch = true }
                 railButton(icon: "slider.horizontal.3", tint: .primary, label: "音效") { showEQ = true }

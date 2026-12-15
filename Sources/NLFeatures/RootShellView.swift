@@ -42,6 +42,33 @@ struct RootShellView: View {
                 bottomFloatingDock
             }
 
+            if let toast = audio.playbackStatusToast {
+                VStack {
+                    Button {
+                        if audio.needsSourceImportPrompt {
+                            showSourceSettings = true
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: audio.needsSourceImportPrompt ? "puzzlepiece.extension" : "waveform")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(toast)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(2)
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .nlLiquidGlass(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 52)
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
             if prefs.showFPSHud {
                 VStack {
                     HStack {
@@ -117,6 +144,11 @@ struct RootShellView: View {
                     }
 
                     Spacer(minLength: 4)
+
+                    if audio.isResolvingSource || audio.isBuffering {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
 
                     Button {
                         audio.togglePlayPause()

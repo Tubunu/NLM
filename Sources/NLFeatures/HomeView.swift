@@ -10,18 +10,30 @@ struct HomeView: View {
 
     @State private var selectedPlatform = "全部平台"
     @State private var layoutMode: HomePlaylistLayout = .grid2
-    @State private var hotPage = 0
-    @State private var playlists: [Playlist] = []
+    @State private var dailyOffset = 0
+    @State private var localPlaylists: [Playlist] = []
+    @State private var hotPlaylists: [Playlist] = []
+    @State private var dailyPool: [Track] = DemoSeedTracks.all
+    @State private var isLoadingFeed = false
     @State private var selectedPlaylist: Playlist?
     @State private var showPlatformPicker = false
 
-    private let charts: [(name: String, desc: String, palette: [String])] = [
-        ("飙升榜", "今日热度 Top 50", ["#5B1E28", "#291218", "#E06D7D"]),
-        ("热歌榜", "全网高口碑循环", ["#27293D", "#181924", "#9A9CEA"]),
-        ("新歌榜", "本周独立发行", ["#1A383A", "#0F2224", "#7BC6B7"]),
-        ("原创榜", "独立音乐人精选", ["#3B2E5A", "#1C152B", "#C084FC"]),
-        ("纯音乐榜", "氛围与古典选辑", ["#35312C", "#1D1B18", "#D6C3A5"])
-    ]
+    private var visibleDailyTracks: [Track] {
+        guard dailyPool.count > 5 else { return dailyPool }
+        let start = (dailyOffset * 5) % dailyPool.count
+        var slice: [Track] = []
+        for idx in 0..<5 {
+            slice.append(dailyPool[(start + idx) % dailyPool.count])
+        }
+        return slice
+    }
+
+    private var displayPlaylists: [Playlist] {
+        if selectedPlatform == "本地与NAS" || selectedPlatform == "Navidrome" || selectedPlatform == "WebDAV" {
+            return localPlaylists.isEmpty ? hotPlaylists : localPlaylists
+        }
+        return hotPlaylists.isEmpty ? localPlaylists : hotPlaylists
+    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -37,8 +49,11 @@ struct HomeView: View {
             .padding(.top, 8)
             .padding(.bottom, 150)
         }
+        .refreshable {
+            await loadHomeData(forceRefresh: true)
+        }
         .task {
-            playlists = await LibraryDatabase.shared.fetchPlaylists()
+            await loadHomeData(forceRefresh: false)
         }
         .sheet(item: $selectedPlaylist) { pl in
             PlaylistDetailSheetView(playlist: pl)
@@ -48,6 +63,88 @@ struct HomeView: View {
             ForEach(["全部平台", "本地与NAS", "Navidrome", "WebDAV"] + extra, id: \.self) { p in
                 Button(p) { selectedPlatform = p }
             }
+        }
+    }
+
+    private func loadHomeData(forceRefresh: Bool) async {
+        localPlaylists = await LibraryDatabase.shared.fetchPlaylists()
+        if !forceRefresh && !hotPlaylists.isEmpty { return }
+
+        isLoadingFeed = true
+        async let fetchedHot = CloudCatalogSearchService.fetchHotPlaylists(limit: 12)
+        async let fetchedDaily = CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: "3778678", limit: 30)
+
+        let (hot, daily) = await (fetchedHot, fetchedDaily)
+        if !hot.isEmpty {
+            hotPlaylists = hot
+        }
+        if let daily, !daily.tracks.isEmpty {
+            dailyPool = daily.tracks
+        }
+        isLoadingFeed = false
+    }
+
+    private func coverTrack(for playlist: Playlist) -> Track {
+        Track(
+            id: playlist.id,
+            title: playlist.name,
+            artist: playlist.platform,
+            album: "",
+            durationMs: 0,
+            platform: playlist.platform,
+            sourceID: "",
+            sourceLabel: playlist.platform,
+            quality: .lossless,
+            streamURL: nil,
+            coverURL: playlist.coverURL.isEmpty ? nil : playlist.coverURL,
+            localBookmarkData: nil,
+            paletteHex: ["#1E3A5F", "#4B3B6B", "#8ECAE6"],
+            inlineLyrics: nil
+        )
+    }
+
+    private var headerBar: some View {
+        HStack {
+            Text("首页")
+                .font(.system(size: 32, weight: .bold))
+            if isLoadingFeed {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.leading, 4)
+            }
+            Spacer()
+            Button {
+                showPlatformPicker = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(selectedPlatform)
+                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 32)
+                .nlLiquidGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onOpenShazam) {
+                Image(systemName: "waveform.badge.magnifyingglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 32, height: 32)
+                    .nlLiquidGlass(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.snappy) { layoutMode = layoutMode.next() }
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 32, height: 32)
+                    .nlLiquidGlass(in: Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -92,46 +189,6 @@ struct HomeView: View {
         .buttonStyle(.plain)
     }
 
-    private var headerBar: some View {
-        HStack {
-            Text("首页")
-                .font(.system(size: 32, weight: .bold))
-            Spacer()
-            Button {
-                showPlatformPicker = true
-            } label: {
-                HStack(spacing: 4) {
-                    Text(selectedPlatform)
-                        .font(.system(size: 12, weight: .semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 32)
-                .nlLiquidGlass(in: Capsule(), interactive: true)
-            }
-            .buttonStyle(.plain)
-
-            Button(action: onOpenShazam) {
-                Image(systemName: "waveform.badge.magnifyingglass")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 32, height: 32)
-                    .nlLiquidGlass(in: Circle(), interactive: true)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                withAnimation(.snappy) { layoutMode = layoutMode.next() }
-            } label: {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 32, height: 32)
-                    .nlLiquidGlass(in: Circle(), interactive: true)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
     private var coverFlowSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -143,25 +200,17 @@ struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(playlists) { pl in
+                    ForEach(displayPlaylists.prefix(8)) { pl in
                         Button {
                             selectedPlaylist = pl
                         } label: {
                             ZStack(alignment: .bottomLeading) {
-                                EditorialCoverPlaceholder(
-                                    track: Track(
-                                        id: pl.id, title: pl.name, artist: pl.platform, album: "",
-                                        durationMs: 0, platform: pl.platform, sourceID: "", sourceLabel: "",
-                                        quality: .lossless, streamURL: nil, coverURL: nil, localBookmarkData: nil,
-                                        paletteHex: ["#1E3A5F", "#4B3B6B", "#8ECAE6"], inlineLyrics: nil
-                                    )
-                                )
-                                .frame(width: 172, height: 172)
-                                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                AlbumArtworkView(track: coverTrack(for: pl), cornerRadius: 22)
+                                    .frame(width: 172, height: 172)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(pl.name).font(.system(size: 13, weight: .bold)).foregroundStyle(.white).lineLimit(1)
-                                    Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
+                                    Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -183,18 +232,26 @@ struct HomeView: View {
             HStack {
                 Text("每日推荐").font(.system(size: 18, weight: .bold))
                 Spacer()
+                if dailyPool.count > 5 {
+                    Button("换一批") {
+                        withAnimation(.snappy) { dailyOffset += 1 }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 8)
+                }
                 Button("播放全部") {
-                    if let first = DemoSeedTracks.all.first {
-                        audio.playTrack(first, in: DemoSeedTracks.all)
+                    if let first = visibleDailyTracks.first {
+                        audio.playTrack(first, in: dailyPool)
                     }
                 }
                 .font(.system(size: 13, weight: .semibold))
             }
 
             NLInsetGroup {
-                ForEach(DemoSeedTracks.all) { track in
+                ForEach(visibleDailyTracks) { track in
                     Button {
-                        audio.playTrack(track, in: DemoSeedTracks.all)
+                        audio.playTrack(track, in: dailyPool)
                     } label: {
                         HStack(spacing: 11) {
                             AlbumArtworkView(track: track, cornerRadius: 10)
@@ -202,9 +259,9 @@ struct HomeView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title)
                                     .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(audio.currentTrack.id == track.id ? Color.accentColor : .primary)
+                                    .foregroundStyle(audio.currentTrack.songKey == track.songKey ? Color.accentColor : .primary)
                                     .lineLimit(1)
-                                Text("\(track.artist) · \(track.album)")
+                                Text("\(track.artist) · \(track.album.isEmpty ? track.sourceLabel : track.album)")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -230,15 +287,21 @@ struct HomeView: View {
             Text("音乐排行榜").font(.system(size: 18, weight: .bold))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(charts, id: \.name) { chart in
+                    ForEach(CloudCatalogSearchService.builtinCharts, id: \.id) { chart in
                         Button {
-                            selectedPlaylist = Playlist(id: "chart_\(chart.name)", name: chart.name, platform: "榜单", coverURL: "", trackCount: DemoSeedTracks.all.count)
+                            selectedPlaylist = Playlist(
+                                id: "cloud_wy_\(chart.id)",
+                                name: chart.name,
+                                platform: "网易云榜单",
+                                coverURL: "",
+                                trackCount: 100
+                            )
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 EditorialCoverPlaceholder(
                                     track: Track(
-                                        id: chart.name, title: chart.name, artist: chart.desc, album: "",
-                                        durationMs: 0, platform: "CHART", sourceID: "", sourceLabel: "",
+                                        id: chart.id, title: chart.name, artist: chart.desc, album: "",
+                                        durationMs: 0, platform: "TOP CHART", sourceID: "", sourceLabel: "",
                                         quality: .lossless, streamURL: nil, coverURL: nil, localBookmarkData: nil,
                                         paletteHex: chart.palette, inlineLyrics: nil
                                     )
@@ -246,7 +309,7 @@ struct HomeView: View {
                                 .frame(width: 132, height: 132)
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 Text(chart.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
-                                Text(chart.desc).font(.system(size: 11)).foregroundStyle(.secondary)
+                                Text(chart.desc).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             .frame(width: 132)
                         }
@@ -269,12 +332,12 @@ struct HomeView: View {
 
             if layoutMode == .list {
                 NLInsetGroup {
-                    ForEach(playlists) { pl in
+                    ForEach(displayPlaylists) { pl in
                         Button { selectedPlaylist = pl } label: {
                             HStack(spacing: 12) {
-                                AlbumArtworkView(track: nil, cornerRadius: 10).frame(width: 44, height: 44)
+                                AlbumArtworkView(track: coverTrack(for: pl), cornerRadius: 10).frame(width: 44, height: 44)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(pl.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
+                                    Text(pl.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
                                     Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11.5)).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -289,10 +352,10 @@ struct HomeView: View {
             } else {
                 let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: layoutMode == .grid3 ? 3 : 2)
                 LazyVGrid(columns: cols, spacing: 12) {
-                    ForEach(playlists) { pl in
+                    ForEach(displayPlaylists) { pl in
                         Button { selectedPlaylist = pl } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                AlbumArtworkView(track: nil, cornerRadius: 16)
+                                AlbumArtworkView(track: coverTrack(for: pl), cornerRadius: 16)
                                     .aspectRatio(1, contentMode: .fit)
                                 Text(pl.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
                                 Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11)).foregroundStyle(.secondary)

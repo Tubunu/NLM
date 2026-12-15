@@ -73,6 +73,13 @@ struct EqualizerSheetView: View {
                         }
                         .padding(14)
                     }
+
+                    if audio.isRemoteStreaming {
+                        Text("提示：当前为云端直链流媒体播放，由系统 AVPlayer 硬件解码直出；本地扫描或离线下载无损文件可即时生效 10 段 EQ 与空间混响。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .padding()
             }

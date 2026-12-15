@@ -11,6 +11,8 @@ struct SourceSettingsView: View {
     @State private var showPasteSheet = false
     @State private var pastedRawText = ""
     @State private var alertMessage: String?
+    @State private var pendingCompanionScriptID: String?
+    @State private var pendingCompanionCount: Int = 0
 
     var body: some View {
         @Bindable var bPrefs = prefs
@@ -163,11 +165,37 @@ struct SourceSettingsView: View {
                     do {
                         let summary = try sources.importSourceFile(fileURL: url)
                         let typeText = summary.isJSONBundle ? "JSON 音源包" : "JS 脚本"
-                        alertMessage = "已导入 \(typeText)：\(summary.scriptName) (v\(summary.version))\n已激活通道：\(summary.channels.joined(separator: " / "))"
+                        if summary.companionRemoteSourcesCount > 0,
+                           let matched = sources.externalLXScripts.first(where: { $0.name == summary.scriptName }) {
+                            pendingCompanionScriptID = matched.id
+                            pendingCompanionCount = summary.companionRemoteSourcesCount
+                        } else {
+                            alertMessage = "已导入 \(typeText)：\(summary.scriptName) (v\(summary.version))\n已激活通道：\(summary.channels.joined(separator: " / "))"
+                        }
                     } catch {
                         alertMessage = error.localizedDescription
                     }
                 }
+            }
+            .confirmationDialog(
+                "检测到 JSON 附带 \(pendingCompanionCount) 个在线备用音源",
+                isPresented: Binding(get: { pendingCompanionScriptID != nil }, set: { if !$0 { pendingCompanionScriptID = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("同时装载伴随在线音源（推荐，VIP 跨源兜底）") {
+                    guard let sid = pendingCompanionScriptID else { return }
+                    pendingCompanionScriptID = nil
+                    Task {
+                        let res = await sources.importCompanionRemoteSources(from: sid)
+                        alertMessage = "已装载主音源并完成伴随音源加载：新增 \(res.succeeded) 个在线音源（失败 \(res.failed) 个），现在可直接搜索并免登录播歌。"
+                    }
+                }
+                Button("仅使用直连解析", role: .cancel) {
+                    pendingCompanionScriptID = nil
+                    alertMessage = "主音源包已装载，后续可随时在列表下方补充装载伴随在线音源。"
+                }
+            } message: {
+                Text("同时装载伴随在线音源后，当单平台直连需要会员时会自动跨平台兜底换源。")
             }
             .sheet(isPresented: $showPasteSheet) {
                 NavigationStack {

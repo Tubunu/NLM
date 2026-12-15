@@ -407,12 +407,10 @@ final class SourceOrchestrator {
         defer { isProbing = false }
 
         var results: [SourcePlatformLatency] = []
-        if let code = scripts[idx].localScriptCode {
-            if sandboxCache[scriptID] == nil {
-                let sb = LXJavaScriptSandbox(scriptID: scriptID, scriptName: scripts[idx].name, scriptVersion: scripts[idx].version, scriptCode: code)
-                _ = try? sb.initializeAndReadSources()
-                sandboxCache[scriptID] = sb
-            }
+        if let code = scripts[idx].localScriptCode, sandboxCache[scriptID] == nil {
+            let sb = LXJavaScriptSandbox(scriptID: scriptID, scriptName: scripts[idx].name, scriptVersion: scripts[idx].version, scriptCode: code)
+            _ = try? sb.initializeAndReadSources()
+            sandboxCache[scriptID] = sb
         }
 
         if let sb = sandboxCache[scriptID] {
@@ -491,15 +489,15 @@ final class SourceOrchestrator {
         }
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if hasActiveExternalLXSource && !trimmed.isEmpty && filter != "LOCAL" {
-            let searchableChannels = activeExternalChannels.filter { ["wy", "kw", "kg", "tx", "mg"].contains($0) }
+        if !trimmed.isEmpty && filter != "LOCAL" {
+            let active = activeExternalChannels.filter { ["wy", "kw", "kg", "tx", "mg"].contains($0) }
             let targetChannels: [String]
             if filter == "ALL" {
-                targetChannels = searchableChannels.isEmpty ? ["wy", "kw", "kg", "mg", "tx"] : searchableChannels
+                targetChannels = active.isEmpty ? ["wy", "kw", "kg", "tx"] : active
             } else {
                 targetChannels = [filter.lowercased()]
             }
-            let cloudTracks = await CloudCatalogSearchService.search(query: trimmed, channels: targetChannels, limitPerChannel: 8)
+            let cloudTracks = await CloudCatalogSearchService.search(query: trimmed, channels: targetChannels, limitPerChannel: 10)
             results.append(contentsOf: cloudTracks)
         }
 
@@ -510,7 +508,11 @@ final class SourceOrchestrator {
     }
 
     /// 5-Stage Resolution Waterfall (Local -> Preferred Cache -> NAS/WebDAV -> Primary LX v2 -> Cross-Platform Auto-Fallback)
-    func resolvePlayableStream(for track: Track, expectedQuality: AudioQuality) async -> ResolvedAudioStream? {
+    func resolvePlayableStream(
+        for track: Track,
+        expectedQuality: AudioQuality,
+        excludingSourceIDs: Set<String> = []
+    ) async -> ResolvedAudioStream? {
         var trace: [SourceAttempt] = []
         let prefs = AppPreferences.shared
         let qualityLadder = prefs.allowQualityFallback ? expectedQuality.fallbackOrder : [expectedQuality]
@@ -532,10 +534,12 @@ final class SourceOrchestrator {
         if hasActiveExternalLXSource {
             let cachedPrefs = await LibraryDatabase.shared.fetchPreferredSources()
             if let hit = cachedPrefs.first(where: { $0.originalKey == track.songKey }),
+               !excludingSourceIDs.contains(hit.preferredSourceID),
                let res = await tryResolveWithScripts(
                    track: hit.preferredTrack,
                    qualityLadder: qualityLadder,
                    preferredScriptID: hit.preferredSourceID,
+                   excludingSourceIDs: excludingSourceIDs,
                    stageLabel: "2. 跨平台优选缓存",
                    trace: &trace
                ) {
@@ -568,6 +572,7 @@ final class SourceOrchestrator {
                 track: track,
                 qualityLadder: qualityLadder,
                 preferredScriptID: nil,
+                excludingSourceIDs: excludingSourceIDs,
                 stageLabel: "4. 本平台 LX 解析 (\(primaryCh.uppercased()))",
                 trace: &trace
             ) {
@@ -579,18 +584,16 @@ final class SourceOrchestrator {
             }
         }
 
-        // Stage 5: Cross-platform automatic fallback when primary platform failed or returned preview-only
+        // Stage 5: Cross-platform automatic fallback prioritized by login-free success rate
         if prefs.autoFallbackSource && hasActiveExternalLXSource {
-            let targetChannels = activeExternalChannels.filter {
-                $0 != primaryCh && ["wy", "kw", "kg", "mg", "tx"].contains($0)
-            }
-            if !targetChannels.isEmpty {
+            let fallbackOrder = prioritizedFallbackChannels(excluding: primaryCh)
+            if !fallbackOrder.isEmpty {
                 let tMatch = CFAbsoluteTimeGetCurrent()
-                let candidates = await CloudCatalogSearchService.findCrossPlatformCandidates(for: track, targetChannels: targetChannels)
+                let candidates = await CloudCatalogSearchService.findCrossPlatformCandidates(for: track, targetChannels: fallbackOrder)
                 let matchMs = Int((CFAbsoluteTimeGetCurrent() - tMatch) * 1000)
                 trace.append(SourceAttempt(
                     stage: "5. 跨平台候选检索",
-                    providerName: targetChannels.map { $0.uppercased() }.joined(separator: "/"),
+                    providerName: fallbackOrder.map { $0.uppercased() }.joined(separator: "/"),
                     passed: !candidates.isEmpty,
                     latencyMs: matchMs,
                     detail: candidates.isEmpty ? "未匹配到同名异台候选" : "匹配到 \(candidates.count) 条异台候选"
@@ -601,6 +604,7 @@ final class SourceOrchestrator {
                         track: cand,
                         qualityLadder: qualityLadder,
                         preferredScriptID: nil,
+                        excludingSourceIDs: excludingSourceIDs,
                         stageLabel: "5. 跨平台自动换源 (\(cand.platform.uppercased()))",
                         trace: &trace
                     ) {
@@ -631,27 +635,34 @@ final class SourceOrchestrator {
         return nil
     }
 
+    private func prioritizedFallbackChannels(excluding primaryCh: String) -> [String] {
+        let supported = Set(activeExternalChannels).intersection(["wy", "kw", "kg", "mg", "tx"])
+        let preferredOrder = ["kw", "wy", "kg", "mg", "tx"]
+        return preferredOrder.filter { $0 != primaryCh && supported.contains($0) }
+    }
+
     private func tryResolveWithScripts(
         track: Track,
         qualityLadder: [AudioQuality],
         preferredScriptID: String?,
+        excludingSourceIDs: Set<String>,
         stageLabel: String,
         trace: inout [SourceAttempt]
     ) async -> ResolvedAudioStream? {
         let ch = track.platform.lowercased()
+        let baseScripts = externalLXScripts.filter { !excludingSourceIDs.contains($0.id) }
         let orderedScripts: [SourceScript] = {
             if let pid = preferredScriptID {
-                let first = externalLXScripts.filter { $0.id == pid }
-                let rest = externalLXScripts.filter { $0.id != pid }
+                let first = baseScripts.filter { $0.id == pid }
+                let rest = baseScripts.filter { $0.id != pid }
                 return first + rest
             }
-            return externalLXScripts
+            return baseScripts
         }()
 
         var fallbackPreview: ResolvedAudioStream?
 
         for script in orderedScripts {
-            // Only invoke scripts that declared support for this channel (when channel metadata is present)
             if !script.supportedQualities.isEmpty && script.supportedQualities[ch] == nil {
                 continue
             }
@@ -705,7 +716,7 @@ final class SourceOrchestrator {
                 } catch {
                     let ms = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
                     trace.append(SourceAttempt(stage: stageLabel, providerName: "\(script.name)[\(ch.uppercased())]", passed: false, latencyMs: ms, detail: error.localizedDescription))
-                    break // Move to next script/channel when this channel returns explicit error (e.g., VIP/Login required)
+                    break
                 }
             }
         }
@@ -716,43 +727,56 @@ final class SourceOrchestrator {
         guard let host = url.host, !SSRFGuard.isPrivateOrLoopbackHost(host) else {
             return (false, false, "已拦截非公网/内网音频链接")
         }
-        var req = URLRequest(url: url, timeoutInterval: 5)
-        req.httpMethod = "GET"
-        req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
-        for (k, v) in CloudCatalogSearchService.defaultPlaybackHeaders(for: channel) {
-            req.setValue(v, forHTTPHeaderField: k)
+        let hdrs = CloudCatalogSearchService.defaultPlaybackHeaders(for: channel)
+
+        var headReq = URLRequest(url: url, timeoutInterval: 3.5)
+        headReq.httpMethod = "HEAD"
+        for (k, v) in hdrs { headReq.setValue(v, forHTTPHeaderField: k) }
+
+        if let (_, resp) = try? await URLSession.shared.data(for: headReq),
+           let http = resp as? HTTPURLResponse {
+            if http.statusCode != 405 && http.statusCode != 501 {
+                if http.statusCode >= 400 {
+                    return (false, false, "音频 CDN HTTP \(http.statusCode)")
+                }
+                let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                if ct.contains("text/html") || ct.contains("application/json") {
+                    return (false, false, "返回非音频内容 (\(ct))")
+                }
+                if let cl = http.value(forHTTPHeaderField: "Content-Length"),
+                   let len = Int64(cl), len > 0, len < 450_000 {
+                    return (true, true, "疑似试听片段 (\(len / 1024) KiB)")
+                }
+                return (true, false, "完整音频已核验")
+            }
         }
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        // Fallback Range probe when CDN rejects HEAD
+        var rangeReq = URLRequest(url: url, timeoutInterval: 4.5)
+        rangeReq.httpMethod = "GET"
+        rangeReq.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        for (k, v) in hdrs { rangeReq.setValue(v, forHTTPHeaderField: k) }
+
+        guard let (data, resp) = try? await URLSession.shared.data(for: rangeReq),
               let http = resp as? HTTPURLResponse else {
             return (true, false, "直链可尝试播放")
         }
         if http.statusCode >= 400 && http.statusCode != 416 {
             return (false, false, "音频 CDN HTTP \(http.statusCode)")
         }
-        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        if contentType.contains("text/html") || contentType.contains("application/json") {
-            return (false, false, "返回非音频内容 (\(contentType))")
+        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if ct.contains("text/html") || ct.contains("application/json") {
+            return (false, false, "返回非音频内容 (\(ct))")
         }
         if let prefix = String(data: data.prefix(16), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            prefix.hasPrefix("<html") || prefix.hasPrefix("<!doctype") || prefix.hasPrefix("{") {
             return (false, false, "音频流头部为 HTML/JSON 错误页")
         }
-
-        // Parse total byte size from Content-Range ("bytes 0-1/5432100") or Content-Length when full GET
-        var totalBytes: Int64? = nil
         if let cr = http.value(forHTTPHeaderField: "Content-Range"),
            let slash = cr.lastIndex(of: "/"),
-           let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
-            totalBytes = total
-        } else if http.statusCode == 200,
-                  let cl = http.value(forHTTPHeaderField: "Content-Length"),
-                  let len = Int64(cl), len > 0 {
-            totalBytes = len
-        }
-
-        if let totalBytes, totalBytes < 450_000 {
-            return (true, true, "疑似试听片段 (\(totalBytes / 1024) KiB)")
+           let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)),
+           total > 0 && total < 450_000 {
+            return (true, true, "疑似试听片段 (\(total / 1024) KiB)")
         }
         return (true, false, "完整音频已核验")
     }

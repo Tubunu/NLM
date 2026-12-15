@@ -2,30 +2,25 @@ import Foundation
 
 enum LyricsParser {
     static func parse(_ raw: String, source: LyricDocument.SourceKind = .platform) -> LyricDocument {
-        let linesRaw = raw.components(separatedBy: .newlines)
-        let timeRx = try? NSRegularExpression(pattern: "\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]")
-        let roleRx = try? NSRegularExpression(pattern: "^\\s*([男女合])\\s*[:：]\\s*")
+        parse(raw, translationRaw: nil, romanizationRaw: nil, source: source)
+    }
 
+    static func parse(
+        _ raw: String,
+        translationRaw: String?,
+        romanizationRaw: String?,
+        source: LyricDocument.SourceKind = .platform
+    ) -> LyricDocument {
+        let transEntries = parseTimedEntries(translationRaw)
+        let romaEntries = parseTimedEntries(romanizationRaw)
+        let mainEntries = parseTimedEntries(raw)
+
+        let roleRx = try? NSRegularExpression(pattern: "^\\s*([男女合])\\s*[:：]\\s*")
         var parsed: [LyricLine] = []
         var hasWordTiming = false
 
-        for (lineIdx, rawLine) in linesRaw.enumerated() {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, let timeRx else { continue }
-            let ns = trimmed as NSString
-            let matches = timeRx.matches(in: trimmed, range: NSRange(location: 0, length: ns.length))
-            guard let firstMatch = matches.first else { continue }
-
-            let minVal = Int(ns.substring(with: firstMatch.range(at: 1))) ?? 0
-            let secVal = Int(ns.substring(with: firstMatch.range(at: 2))) ?? 0
-            let msStr = firstMatch.range(at: 3).location != NSNotFound ? ns.substring(with: firstMatch.range(at: 3)) : "0"
-            let msVal = msStr.count == 2 ? (Int(msStr) ?? 0) * 10 : (Int(msStr) ?? 0)
-            let startMs = (minVal * 60 + secVal) * 1000 + msVal
-
-            let contentStart = matches.last!.range.upperBound
-            var body = ns.substring(from: contentStart).trimmingCharacters(in: .whitespaces)
-            if body.isEmpty { continue }
-
+        for (lineIdx, entry) in mainEntries.enumerated() {
+            var body = entry.body
             var role: VoiceRole? = nil
             if let roleRx, let rm = roleRx.firstMatch(in: body, range: NSRange(location: 0, length: (body as NSString).length)) {
                 let tag = (body as NSString).substring(with: rm.range(at: 1))
@@ -33,29 +28,28 @@ enum LyricsParser {
                 body = (body as NSString).substring(from: rm.range.upperBound)
             }
 
-            // Support optional inline <durationMs> word tags or split into rhythmic tokens
             let words: [LyricWord]
             if body.contains("<") {
                 hasWordTiming = true
-                words = parseInlineWordTags(body, lineStartMs: startMs, lineIdx: lineIdx)
+                words = parseInlineWordTags(body, lineStartMs: entry.startMs, lineIdx: lineIdx)
             } else {
                 let chunks = tokenizePhrase(body)
                 let estTotal = 3600
                 let perWord = max(240, estTotal / max(1, chunks.count))
                 words = chunks.enumerated().map { wi, txt in
-                    LyricWord(id: "\(lineIdx)_\(wi)", text: txt, startMs: startMs + wi * perWord, durationMs: wi == chunks.count - 1 ? 820 : perWord)
+                    LyricWord(id: "\(lineIdx)_\(wi)", text: txt, startMs: entry.startMs + wi * perWord, durationMs: wi == chunks.count - 1 ? 820 : perWord)
                 }
             }
 
             parsed.append(
                 LyricLine(
-                    id: "\(lineIdx)_\(startMs)",
-                    startMs: startMs,
-                    endMs: startMs + 4200,
+                    id: "\(lineIdx)_\(entry.startMs)",
+                    startMs: entry.startMs,
+                    endMs: entry.startMs + 4200,
                     role: role,
                     words: words,
-                    translation: nil,
-                    romanization: nil
+                    translation: closestMatch(for: entry.startMs, in: transEntries),
+                    romanization: closestMatch(for: entry.startMs, in: romaEntries)
                 )
             )
         }
@@ -67,6 +61,45 @@ enum LyricsParser {
             }
         }
         return LyricDocument(source: source, lines: parsed, hasWordTiming: hasWordTiming)
+    }
+
+    private static func parseTimedEntries(_ raw: String?) -> [(startMs: Int, body: String)] {
+        guard let raw, !raw.isEmpty,
+              let timeRx = try? NSRegularExpression(pattern: "\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]") else {
+            return []
+        }
+        var out: [(Int, String)] = []
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let ns = trimmed as NSString
+            let matches = timeRx.matches(in: trimmed, range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            let contentStart = matches.last!.range.upperBound
+            let body = ns.substring(from: contentStart).trimmingCharacters(in: .whitespaces)
+            guard !body.isEmpty else { continue }
+
+            for m in matches {
+                let minVal = Int(ns.substring(with: m.range(at: 1))) ?? 0
+                let secVal = Int(ns.substring(with: m.range(at: 2))) ?? 0
+                let msStr = m.range(at: 3).location != NSNotFound ? ns.substring(with: m.range(at: 3)) : "0"
+                let msVal = msStr.count == 2 ? (Int(msStr) ?? 0) * 10 : (msStr.count == 1 ? (Int(msStr) ?? 0) * 100 : (Int(msStr) ?? 0))
+                let startMs = (minVal * 60 + secVal) * 1000 + msVal
+                out.append((startMs, body))
+            }
+        }
+        return out.sorted { $0.0 < $1.0 }
+    }
+
+    private static func closestMatch(for ms: Int, in entries: [(startMs: Int, body: String)]) -> String? {
+        var best: (delta: Int, text: String)? = nil
+        for e in entries {
+            let d = abs(e.startMs - ms)
+            if d <= 350, (best == nil || d < best!.delta) {
+                best = (d, e.body)
+            }
+        }
+        return best?.text
     }
 
     private static func parseInlineWordTags(_ body: String, lineStartMs: Int, lineIdx: Int) -> [LyricWord] {
@@ -122,11 +155,16 @@ enum LyricsParser {
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
-            let lrcRaw: String? = (json["lrc"] as? [String: Any])?["lyric"] as? String
-                ?? (json["data"] as? [String: Any]).flatMap { ($0["lrc"] as? [String: Any])?["lyric"] as? String }
+            let dataObj = json["data"] as? [String: Any]
+            let lrcRaw = (json["lrc"] as? [String: Any])?["lyric"] as? String
+                ?? (dataObj?["lrc"] as? [String: Any])?["lyric"] as? String
                 ?? json["lyric"] as? String
+            let tlyricRaw = (json["tlyric"] as? [String: Any])?["lyric"] as? String
+                ?? (dataObj?["tlyric"] as? [String: Any])?["lyric"] as? String
+            let romaRaw = (json["romalrc"] as? [String: Any])?["lyric"] as? String
+                ?? (dataObj?["romalrc"] as? [String: Any])?["lyric"] as? String
             if let lrcRaw, !lrcRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let doc = parse(lrcRaw, source: .platform)
+                let doc = parse(lrcRaw, translationRaw: tlyricRaw, romanizationRaw: romaRaw, source: .platform)
                 if !doc.lines.isEmpty {
                     return doc
                 }

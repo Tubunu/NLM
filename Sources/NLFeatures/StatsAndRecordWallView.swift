@@ -79,6 +79,7 @@ struct RecordWallSheetView: View {
     @State private var layout: RecordWallLayout = .collage
     @State private var columnsCount = 3
     @State private var exportStatus: String?
+    @State private var wallTracks: [Track] = DemoSeedTracks.all
 
     var body: some View {
         NavigationStack {
@@ -107,11 +108,19 @@ struct RecordWallSheetView: View {
                     Button("保存相册") { exportToPhotos() }
                 }
             }
+            .task {
+                let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.favoritesPlaylistID)
+                let aud = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
+                let merged = favs + aud
+                if !merged.isEmpty {
+                    wallTracks = merged
+                }
+            }
         }
     }
 
     private var wallPosterView: some View {
-        let items = DemoSeedTracks.all + DemoSeedTracks.all
+        let items = wallTracks.count >= 8 ? wallTracks : (wallTracks + wallTracks)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("NLmusic · 我的唱片墙").font(.headline).foregroundStyle(.white)

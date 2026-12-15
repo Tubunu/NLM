@@ -1,9 +1,17 @@
 import Foundation
 
-/// Public unauthenticated metadata search & cross-platform matcher for imported LX UserApi v2 runtimes.
+/// Public unauthenticated metadata search, charts, hot playlists, comments & lyrics fetcher.
 /// Contains zero proprietary keys, cookies, or bypass tokens.
 enum CloudCatalogSearchService {
     private static let desktopUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    static let builtinCharts: [(id: String, name: String, desc: String, palette: [String])] = [
+        ("19723756", "飙升榜", "今日热度飙升 Top 100", ["#5B1E28", "#291218", "#E06D7D"]),
+        ("3778678", "热歌榜", "全网高口碑热播循环", ["#27293D", "#181924", "#9A9CEA"]),
+        ("3779629", "新歌榜", "本周热门新曲速递", ["#1A383A", "#0F2224", "#7BC6B7"]),
+        ("2884035", "原创榜", "独立音乐人原创精选", ["#3B2E5A", "#1C152B", "#C084FC"]),
+        ("71385702", "ACG 音乐榜", "二次元与动漫原声热榜", ["#1C2E4A", "#0E1829", "#74B9FF"])
+    ]
 
     static func search(query: String, channels: [String], limitPerChannel: Int = 10) async -> [Track] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -24,7 +32,6 @@ enum CloudCatalogSearchService {
             }
         }
 
-        // Interleave results across platforms in caller priority order for balanced discovery
         var merged: [Track] = []
         let maxCount = buckets.values.map(\.count).max() ?? 0
         for rowIdx in 0..<maxCount {
@@ -63,6 +70,145 @@ enum CloudCatalogSearchService {
         }
 
         return orderedTargets.compactMap { bestByChannel[$0] }
+    }
+
+    // MARK: - Live Discovery: Hot Playlists, Charts, Details, Lyrics & Comments
+    static func fetchHotPlaylists(limit: Int = 12) async -> [Playlist] {
+        var comps = URLComponents(string: "https://music.163.com/api/playlist/list")
+        comps?.queryItems = [
+            URLQueryItem(name: "cat", value: "全部"),
+            URLQueryItem(name: "order", value: "hot"),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "offset", value: "0")
+        ]
+        guard let url = comps?.url,
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]),
+              let items = json["playlists"] as? [[String: Any]] else { return [] }
+
+        return items.compactMap { item in
+            guard let rawID = item["id"] else { return nil }
+            let idStr = "\(rawID)"
+            let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !idStr.isEmpty, !name.isEmpty else { return nil }
+            let cover = httpsCover(item["coverImgUrl"] as? String) ?? ""
+            let trackCount = (item["trackCount"] as? Int) ?? 0
+            return Playlist(
+                id: "cloud_wy_\(idStr)",
+                name: name,
+                platform: "云端精选",
+                coverURL: cover,
+                isAccountSynced: false,
+                trackCount: trackCount
+            )
+        }
+    }
+
+    static func fetchPlaylistDetail(wyPlaylistID: String, limit: Int = 100) async -> (playlist: Playlist, tracks: [Track])? {
+        let cleanID = wyPlaylistID.replacingOccurrences(of: "cloud_wy_", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID.allSatisfy(\.isNumber) else { return nil }
+
+        var comps = URLComponents(string: "https://music.163.com/api/playlist/detail")
+        comps?.queryItems = [URLQueryItem(name: "id", value: cleanID)]
+        guard let url = comps?.url,
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]) else { return nil }
+
+        let body = (json["result"] as? [String: Any]) ?? (json["playlist"] as? [String: Any])
+        guard let body, let rawTracks = body["tracks"] as? [[String: Any]] else { return nil }
+
+        let plName = (body["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "歌单 \(cleanID)"
+        let plCover = httpsCover(body["coverImgUrl"] as? String) ?? ""
+
+        let tracks: [Track] = rawTracks.prefix(limit).compactMap { item in
+            parseWYSongObject(item)
+        }
+        let pl = Playlist(
+            id: "cloud_wy_\(cleanID)",
+            name: plName,
+            platform: "网易云",
+            coverURL: plCover,
+            isAccountSynced: false,
+            trackCount: tracks.count
+        )
+        return (pl, tracks)
+    }
+
+    static func parsePlaylistIDFromInput(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.allSatisfy(\.isNumber) {
+            return trimmed
+        }
+        if let rx = try? NSRegularExpression(pattern: "(?:playlist/|/wy/|id=)(\\d{4,16})"),
+           let match = rx.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
+           match.numberOfRanges > 1 {
+            return (trimmed as NSString).substring(with: match.range(at: 1))
+        }
+        return nil
+    }
+
+    static func resolveWYSongID(for track: Track) async -> String? {
+        if track.platform.lowercased() == "wy" {
+            let candidate = track.extraMeta["songmid"] ?? track.id
+            if !candidate.isEmpty, candidate.allSatisfy(\.isNumber) {
+                return candidate
+            }
+        }
+        let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let hits = await searchWY(query: query, limit: 1)
+        return hits.first?.id
+    }
+
+    static func fetchWYLyricsRaw(songID: String) async -> (lrc: String, tlyric: String?, romalrc: String?)? {
+        let cleanID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID.allSatisfy(\.isNumber) else { return nil }
+        var comps = URLComponents(string: "https://music.163.com/api/song/lyric")
+        comps?.queryItems = [
+            URLQueryItem(name: "id", value: cleanID),
+            URLQueryItem(name: "lv", value: "1"),
+            URLQueryItem(name: "tv", value: "1"),
+            URLQueryItem(name: "rv", value: "1")
+        ]
+        guard let url = comps?.url,
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]),
+              let lrc = (json["lrc"] as? [String: Any])?["lyric"] as? String,
+              !lrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let tlyric = (json["tlyric"] as? [String: Any])?["lyric"] as? String
+        let romalrc = (json["romalrc"] as? [String: Any])?["lyric"] as? String
+        return (lrc, tlyric, romalrc)
+    }
+
+    static func fetchWYComments(songID: String, limit: Int = 25) async -> [SongComment] {
+        let cleanID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID.allSatisfy(\.isNumber) else { return [] }
+        var comps = URLComponents(string: "https://music.163.com/api/v1/resource/comments/R_SO_4_\(cleanID)")
+        comps?.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        guard let url = comps?.url,
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
+
+        let hot = json["hotComments"] as? [[String: Any]] ?? []
+        let recent = json["comments"] as? [[String: Any]] ?? []
+        let combined = hot.isEmpty ? recent : (hot + recent.prefix(10))
+
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+
+        var seen: Set<String> = []
+        var out: [SongComment] = []
+        for item in combined {
+            let cid = item["commentId"].map { "\($0)" } ?? UUID().uuidString
+            guard !seen.contains(cid),
+                  let content = (item["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !content.isEmpty else { continue }
+            seen.insert(cid)
+            let user = (item["user"] as? [String: Any])?["nickname"] as? String ?? "乐迷"
+            let likes = (item["likedCount"] as? Int) ?? 0
+            let timeMs = (item["time"] as? Double) ?? 0
+            let timeStr = (item["timeStr"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (timeMs > 0 ? fmt.string(from: Date(timeIntervalSince1970: timeMs / 1000.0)) : "")
+            out.append(SongComment(id: cid, author: user, content: content, likes: likes, timeLabel: timeStr))
+        }
+        return out
     }
 
     static func defaultPlaybackHeaders(for channel: String) -> [String: String] {
@@ -107,7 +253,7 @@ enum CloudCatalogSearchService {
     }
 
     private static func searchWY(query: String, limit: Int) async -> [Track] {
-        var comps = URLComponents(string: "https://music.163.com/api/search/get/web")
+        var comps = URLComponents(string: "https://music.163.com/api/cloudsearch/pc")
         comps?.queryItems = [
             URLQueryItem(name: "s", value: query),
             URLQueryItem(name: "type", value: "1"),
@@ -119,60 +265,65 @@ enum CloudCatalogSearchService {
               let result = json["result"] as? [String: Any],
               let songs = result["songs"] as? [[String: Any]] else { return [] }
 
-        return songs.compactMap { item in
-            guard let rawId = item["id"] else { return nil }
-            let id = "\(rawId)"
-            let title = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !id.isEmpty, !title.isEmpty else { return nil }
-            let artists = (item["artists"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: " / ")
-            let albumDict = item["album"] as? [String: Any]
-            let album = (albumDict?["name"] as? String) ?? ""
-            let albumId = albumDict?["id"].map { "\($0)" } ?? ""
-            let picUrl = (albumDict?["picUrl"] as? String)?.replacingOccurrences(of: "http://", with: "https://")
-            let durationMs = (item["duration"] as? Int) ?? 210_000
-            return Track(
-                id: id,
-                title: title,
-                artist: artists.isEmpty ? "未知歌手" : artists,
-                album: album,
-                durationMs: durationMs,
-                platform: "wy",
-                sourceID: "lx_cloud",
-                sourceLabel: displayLabel(for: "wy"),
-                quality: .high,
-                streamURL: nil,
-                coverURL: picUrl,
-                localBookmarkData: nil,
-                paletteHex: ["#4E1D2A", "#26121A", "#E26D7A"],
-                inlineLyrics: nil,
-                extraMeta: ["songmid": id, "songId": id, "albumId": albumId]
-            )
-        }
+        return songs.compactMap { parseWYSongObject($0) }
+    }
+
+    private static func parseWYSongObject(_ item: [String: Any]) -> Track? {
+        guard let rawId = item["id"] else { return nil }
+        let id = "\(rawId)"
+        let title = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !id.isEmpty, !title.isEmpty else { return nil }
+        let artistList = (item["ar"] as? [[String: Any]]) ?? (item["artists"] as? [[String: Any]]) ?? []
+        let artists = artistList.compactMap { $0["name"] as? String }.joined(separator: " / ")
+        let albumDict = (item["al"] as? [String: Any]) ?? (item["album"] as? [String: Any])
+        let album = (albumDict?["name"] as? String) ?? ""
+        let albumId = albumDict?["id"].map { "\($0)" } ?? ""
+        let picUrl = httpsCover(albumDict?["picUrl"] as? String)
+        let durationMs = (item["dt"] as? Int) ?? (item["duration"] as? Int) ?? 210_000
+        return Track(
+            id: id,
+            title: title,
+            artist: artists.isEmpty ? "未知歌手" : artists,
+            album: album,
+            durationMs: max(1000, durationMs),
+            platform: "wy",
+            sourceID: "lx_cloud",
+            sourceLabel: displayLabel(for: "wy"),
+            quality: .high,
+            streamURL: nil,
+            coverURL: picUrl,
+            localBookmarkData: nil,
+            paletteHex: ["#4E1D2A", "#26121A", "#E26D7A"],
+            inlineLyrics: nil,
+            extraMeta: ["songmid": id, "songId": id, "albumId": albumId]
+        )
     }
 
     private static func searchKG(query: String, limit: Int) async -> [Track] {
-        var comps = URLComponents(string: "https://mobilecdn.kugou.com/api/v3/search/song")
+        var comps = URLComponents(string: "https://songsearch.kugou.com/song_search_v2")
         comps?.queryItems = [
-            URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "keyword", value: query),
             URLQueryItem(name: "page", value: "1"),
-            URLQueryItem(name: "pagesize", value: String(limit))
+            URLQueryItem(name: "pagesize", value: String(limit)),
+            URLQueryItem(name: "platform", value: "WebFilter")
         ]
         guard let url = comps?.url,
-              let json = await fetchJSON(url: url, headers: ["Referer": "https://m.kugou.com/"]),
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://www.kugou.com/"]),
               let data = json["data"] as? [String: Any],
-              let info = data["info"] as? [[String: Any]] else { return [] }
+              let lists = data["lists"] as? [[String: Any]] else { return [] }
 
-        return info.compactMap { item in
-            let hash = ((item["hash"] as? String) ?? "").lowercased()
+        return lists.compactMap { item in
+            let hash = ((item["FileHash"] as? String) ?? "").lowercased()
             guard !hash.isEmpty else { return nil }
-            let hqhash = ((item["320hash"] as? String) ?? "").lowercased()
-            let sqhash = ((item["sqhash"] as? String) ?? "").lowercased()
-            let title = (item["songname"] as? String) ?? (item["filename"] as? String) ?? ""
-            let singer = (item["singername"] as? String) ?? "未知歌手"
-            let album = (item["album_name"] as? String) ?? ""
-            let albumId = (item["album_id"] as? String) ?? ""
-            let sec = (item["duration"] as? Int) ?? 210
+            let hqhash = ((item["HQFileHash"] as? String) ?? "").lowercased()
+            let sqhash = ((item["SQFileHash"] as? String) ?? "").lowercased()
+            let title = stripMarkup((item["SongName"] as? String) ?? (item["FileName"] as? String) ?? "")
+            let singer = stripMarkup((item["SingerName"] as? String) ?? "未知歌手")
+            let album = stripMarkup((item["AlbumName"] as? String) ?? "")
+            let albumId = (item["AlbumID"] as? String) ?? ""
+            let sec = (item["Duration"] as? Int) ?? 210
+            let rawImg = (item["Image"] as? String)?.replacingOccurrences(of: "{size}", with: "400")
+            let cover = httpsCover(rawImg)
             var meta: [String: String] = ["hash": hash, "songmid": hash]
             if !hqhash.isEmpty { meta["hqhash"] = hqhash }
             if !sqhash.isEmpty { meta["sqhash"] = sqhash }
@@ -180,7 +331,7 @@ enum CloudCatalogSearchService {
             return Track(
                 id: hash,
                 title: title.isEmpty ? hash : title,
-                artist: singer,
+                artist: singer.isEmpty ? "未知歌手" : singer,
                 album: album,
                 durationMs: max(1, sec) * 1000,
                 platform: "kg",
@@ -188,7 +339,7 @@ enum CloudCatalogSearchService {
                 sourceLabel: displayLabel(for: "kg"),
                 quality: !sqhash.isEmpty ? .lossless : .high,
                 streamURL: nil,
-                coverURL: nil,
+                coverURL: cover,
                 localBookmarkData: nil,
                 paletteHex: ["#1B3554", "#101E33", "#64A8E0"],
                 inlineLyrics: nil,
@@ -221,6 +372,12 @@ enum CloudCatalogSearchService {
             let album = decodeHTMLEntities((item["ALBUM"] as? String) ?? "")
             let durationSec = Int("\(item["DURATION"] ?? "210")") ?? 210
             let albumId = (item["ALBUMID"] as? String) ?? ""
+            let picRaw = (item["hts_MVPIC"] as? String) ?? (item["web_albumpic_short"] as? String)
+            let cover: String? = {
+                guard let picRaw, !picRaw.isEmpty else { return nil }
+                if picRaw.hasPrefix("http") { return httpsCover(picRaw) }
+                return "https://img2.kuwo.cn/star/albumcover/\(picRaw)"
+            }()
             return Track(
                 id: rid,
                 title: title.isEmpty ? rid : title,
@@ -232,7 +389,7 @@ enum CloudCatalogSearchService {
                 sourceLabel: displayLabel(for: "kw"),
                 quality: .lossless,
                 streamURL: nil,
-                coverURL: nil,
+                coverURL: cover,
                 localBookmarkData: nil,
                 paletteHex: ["#4B3818", "#261C0D", "#E8B95C"],
                 inlineLyrics: nil,
@@ -305,7 +462,7 @@ enum CloudCatalogSearchService {
             let artist = (item["singerName"] as? String) ?? "未知歌手"
             let album = (item["albumName"] as? String) ?? ""
             let albumId = (item["albumId"] as? String) ?? ""
-            let cover = (item["cover"] as? String)?.replacingOccurrences(of: "http://", with: "https://")
+            let cover = httpsCover(item["cover"] as? String)
             var meta: [String: String] = ["songmid": primaryId]
             if !contentId.isEmpty { meta["contentId"] = contentId }
             if !copyrightId.isEmpty { meta["copyrightId"] = copyrightId }
@@ -332,6 +489,16 @@ enum CloudCatalogSearchService {
     }
 
     // MARK: - Helpers
+    private static func httpsCover(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return raw.replacingOccurrences(of: "http://", with: "https://")
+    }
+
+    private static func stripMarkup(_ s: String) -> String {
+        decodeHTMLEntities(s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func fetchJSON(url: URL, headers: [String: String], allowSingleQuoteFix: Bool = false) async -> [String: Any]? {
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue(desktopUA, forHTTPHeaderField: "User-Agent")

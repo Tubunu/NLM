@@ -13,6 +13,8 @@ struct FullPlayerView: View {
     @State private var showSourceSwitch = false
     @State private var showQualityPicker = false
     @State private var showArtistSheet = false
+    @State private var showAddToPlaylist = false
+    @State private var showSourceSettings = false
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
 
@@ -37,6 +39,30 @@ struct FullPlayerView: View {
                     onOpenArtist: { showArtistSheet = true }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if let toast = audio.playbackStatusToast {
+                    HStack(spacing: 8) {
+                        Text(toast)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        if audio.needsSourceImportPrompt {
+                            Button("导入") {
+                                showSourceSettings = true
+                            }
+                            .font(.system(size: 11.5, weight: .bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor, in: Capsule())
+                            .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .nlLiquidGlass(in: Capsule(), interactive: true)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 bottomControls
             }
             .padding(.horizontal, 20)
@@ -50,8 +76,10 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showSleep) { SleepTimerSheetView() }
         .sheet(isPresented: $showSourceSwitch) { SourceSwitchResolverSheet() }
         .sheet(isPresented: $showQualityPicker) { QualityPickerSheetView() }
+        .sheet(isPresented: $showAddToPlaylist) { AddToPlaylistSheetView(track: audio.currentTrack) }
+        .sheet(isPresented: $showSourceSettings) { SourceSettingsView() }
         .sheet(isPresented: $showArtistSheet) {
-            TrackListSheetView(title: audio.currentTrack.artist, tracks: audio.queue)
+            ArtistTracksSheetView(artistName: audio.currentTrack.artist)
         }
     }
 
@@ -64,9 +92,15 @@ struct FullPlayerView: View {
                     .frame(width: 34, height: 34)
             }
             Spacer()
-            Button { showSourceSwitch = true } label: {
+            Button {
+                if audio.needsSourceImportPrompt {
+                    showSourceSettings = true
+                } else {
+                    showSourceSwitch = true
+                }
+            } label: {
                 HStack(spacing: 6) {
-                    if audio.isResolvingSource {
+                    if audio.isResolvingSource || audio.isBuffering {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(.white)
@@ -180,10 +214,8 @@ struct FullPlayerView: View {
             .padding(.horizontal, 8)
 
             HStack {
-                Button {
-                    withAnimation(.snappy) { visualMode = visualMode == .cover ? .amll : .cover }
-                } label: {
-                    Image(systemName: "quote.bubble")
+                Button { showAddToPlaylist = true } label: {
+                    Image(systemName: "text.badge.plus")
                 }
                 Spacer()
                 Button { showEQ = true } label: {
@@ -212,6 +244,9 @@ struct FullPlayerView: View {
                         if let resolved = await SourceOrchestrator.shared.resolvePlayableStream(for: audio.currentTrack, expectedQuality: audio.activeQuality) {
                             let lrc = audio.currentLyrics.lines.map(\.plainText).joined(separator: "\n")
                             DownloadManager.shared.enqueue(track: audio.currentTrack, resolvedURL: resolved.url, quality: resolved.quality, lyrics: lrc)
+                            audio.showToast("已开始下载：\(audio.currentTrack.title) (\(resolved.quality.shortBadge))")
+                        } else {
+                            audio.showToast("当前歌曲暂无可下载直链")
                         }
                     }
                 } label: {

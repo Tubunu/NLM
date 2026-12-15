@@ -28,7 +28,7 @@ struct SettingsView: View {
                 sectionLabel("账号与音源")
                 NLInsetGroup {
                     navRow(title: "账号设置", sub: "Navidrome · WebDAV 媒体服务器", icon: "person.crop.circle", color: .blue) { showAccountSheet = true }
-                    navRow(title: "音源设置与解析", sub: "4 级瀑布流 · LX v2 JSC 沙箱 · 测速", icon: "chevron.left.forwardslash.chevron.right", color: .green, action: onOpenSources)
+                    navRow(title: "音源设置与解析", sub: "5 级瀑布流 · LX v2 JSC 沙箱 · 测速", icon: "chevron.left.forwardslash.chevron.right", color: .green, action: onOpenSources)
                 }
 
                 sectionLabel("外观与显示")

@@ -24,7 +24,10 @@ final class AudioPlaybackCoordinator {
     var spectrumBands: [Double] = Array(repeating: 0.12, count: 24)
     var sleepRemainingSeconds: Int? = nil
     var isResolvingSource: Bool = false
+    var isBuffering: Bool = false
     var activeSourceNotice: String? = nil
+    var playbackStatusToast: String? = nil
+    var needsSourceImportPrompt: Bool = false
 
     // DSP Parameters
     var eqPresetName: String = "流行"
@@ -44,9 +47,12 @@ final class AudioPlaybackCoordinator {
     private var seekOffsetSeconds: Double = 0
     private var tickerTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
     private var accumulatedListenMs: Int64 = 0
     private var lastLyricIndex: Int = -1
     private var activeSessionID = UUID()
+    private var itemEndObserver: NSObjectProtocol?
+    private var itemFailObserver: NSObjectProtocol?
 
     var currentTrack: Track {
         guard queue.indices.contains(currentIndex) else { return DemoSeedTracks.all[0] }
@@ -59,6 +65,10 @@ final class AudioPlaybackCoordinator {
             idx = i
         }
         return idx
+    }
+
+    var isRemoteStreaming: Bool {
+        remotePlayer != nil
     }
 
     private init() {
@@ -173,11 +183,22 @@ final class AudioPlaybackCoordinator {
     }
 
     // MARK: - Playback Actions
+    func showToast(_ message: String) {
+        playbackStatusToast = message
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(3.5))
+            if !Task.isCancelled {
+                playbackStatusToast = nil
+            }
+        }
+    }
+
     func playTrack(_ track: Track, in list: [Track]? = nil) {
         if let list, !list.isEmpty {
             queue = list
         }
-        if let idx = queue.firstIndex(where: { $0.id == track.id }) {
+        if let idx = queue.firstIndex(where: { $0.songKey == track.songKey }) {
             currentIndex = idx
         } else {
             queue.insert(track, at: 0)
@@ -186,16 +207,25 @@ final class AudioPlaybackCoordinator {
         startCurrentTrack()
     }
 
-    func startCurrentTrack() {
+    func switchQuality(_ quality: AudioQuality) {
+        AppPreferences.shared.wifiQuality = quality
+        activeQuality = quality
+        showToast("正在切换音质：\(quality.shortBadge)...")
+        startCurrentTrack(seekTo: currentTime)
+    }
+
+    func startCurrentTrack(seekTo initialSeek: Double = 0) {
         stopPlaybackEngines()
         let track = currentTrack
         let sessionID = UUID()
         activeSessionID = sessionID
-        currentTime = 0
-        seekOffsetSeconds = 0
+        currentTime = initialSeek
+        seekOffsetSeconds = initialSeek
         duration = track.durationSeconds
-        activeQuality = track.quality
+        activeQuality = AppPreferences.shared.wifiQuality
         isPlaying = true
+        isBuffering = false
+        needsSourceImportPrompt = false
         isResolvingSource = true
         activeSourceNotice = "正在解析音源..."
         lastLyricIndex = -1
@@ -206,6 +236,18 @@ final class AudioPlaybackCoordinator {
             await LibraryDatabase.shared.addSong(track, to: LibraryDatabase.auditionPlaylistID)
             await LibraryDatabase.shared.recordListening(track: track, deltaMillis: 0, playIncrement: 1)
 
+            let isCloudTrack = track.sourceID != "builtin_demo" && track.streamURL == nil && track.localBookmarkData == nil
+            if isCloudTrack && !SourceOrchestrator.shared.hasActiveExternalLXSource {
+                guard activeSessionID == sessionID else { return }
+                isResolvingSource = false
+                isPlaying = false
+                needsSourceImportPrompt = true
+                activeSourceNotice = "未导入音源包 · 点此导入"
+                showToast("请先导入 lx-userapi-v2 .json / .js 音源包即可免登录播放")
+                updateNowPlayingInfo()
+                return
+            }
+
             let resolved = await SourceOrchestrator.shared.resolvePlayableStream(for: track, expectedQuality: AppPreferences.shared.wifiQuality)
             guard activeSessionID == sessionID else { return }
             isResolvingSource = false
@@ -214,15 +256,18 @@ final class AudioPlaybackCoordinator {
                 activeQuality = resolved.quality
                 activeSourceNotice = "\(resolved.sourceLabel) · \(resolved.quality.shortBadge)"
                 if resolved.url.isFileURL {
-                    startLocalFileEngine(url: resolved.url)
+                    startLocalFileEngine(url: resolved.url, initialSeek: initialSeek)
                 } else {
-                    startRemoteAVPlayer(url: resolved.url, headers: resolved.httpHeaders)
+                    startRemoteAVPlayer(url: resolved.url, headers: resolved.httpHeaders, initialSeek: initialSeek)
                 }
-            } else {
-                activeSourceNotice = SourceOrchestrator.shared.hasActiveExternalLXSource
-                    ? "\(track.sourceLabel) · 未返回可用直链（演示时间轴）"
-                    : track.sourceLabel
+            } else if track.sourceID == "builtin_demo" {
+                activeSourceNotice = track.sourceLabel
                 RuntimeLog.shared.audio("以演示时间轴模式播放: \(track.title)")
+            } else {
+                isPlaying = false
+                activeSourceNotice = "暂无可用免登录直链"
+                showToast("暂无可用免登录直链 · 请在「音源设置」装载伴随在线音源")
+                RuntimeLog.shared.error("音源解析失败: \(track.title) (\(track.platform))")
             }
             updateNowPlayingInfo()
             syncLiveActivity()
@@ -230,7 +275,7 @@ final class AudioPlaybackCoordinator {
         startTicker()
     }
 
-    private func startLocalFileEngine(url: URL) {
+    private func startLocalFileEngine(url: URL, initialSeek: Double = 0) {
         do {
             let file = try AVAudioFile(forReading: url)
             currentAudioFile = file
@@ -238,22 +283,53 @@ final class AudioPlaybackCoordinator {
             if !engine.isRunning {
                 try engine.start()
             }
-            playerNode.scheduleFile(file, at: nil)
+            if initialSeek > 1 {
+                let startFrame = AVAudioFramePosition(initialSeek * file.fileFormat.sampleRate)
+                let rem = max(0, file.length - startFrame)
+                if rem > 0 {
+                    playerNode.scheduleSegment(file, startingFrame: startFrame, frameCount: AVAudioFrameCount(rem), at: nil)
+                }
+            } else {
+                playerNode.scheduleFile(file, at: nil)
+            }
             playerNode.play()
         } catch {
             RuntimeLog.shared.error("本地音频引擎播放失败: \(error.localizedDescription)")
+            isPlaying = false
+            showToast("本地音频播放失败：\(error.localizedDescription)")
         }
     }
 
-    private func startRemoteAVPlayer(url: URL, headers: [String: String] = [:]) {
+    private func startRemoteAVPlayer(url: URL, headers: [String: String] = [:], initialSeek: Double = 0) {
         let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
+
+        itemEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleTrackDidFinish()
+            }
+        }
+        itemFailObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            let errText = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "音频流加载中断"
+            Task { @MainActor in
+                guard let self else { return }
+                RuntimeLog.shared.error("AVPlayer 播放失败: \(errText)")
+                self.isPlaying = false
+                self.isBuffering = false
+                self.showToast("音频流加载失败：\(errText)")
+            }
+        }
+
         let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.defaultRate = playbackRate
         remotePlayer = player
+        if initialSeek > 1 {
+            player.seek(to: CMTime(seconds: initialSeek, preferredTimescale: 600))
+        }
         if isPlaying {
             player.play()
-            player.rate = playbackRate
         }
         Task {
             if let cmDuration = try? await asset.load(.duration) {
@@ -269,10 +345,27 @@ final class AudioPlaybackCoordinator {
     }
 
     private func stopPlaybackEngines() {
+        if let itemEndObserver {
+            NotificationCenter.default.removeObserver(itemEndObserver)
+            self.itemEndObserver = nil
+        }
+        if let itemFailObserver {
+            NotificationCenter.default.removeObserver(itemFailObserver)
+            self.itemFailObserver = nil
+        }
         playerNode.stop()
         remotePlayer?.pause()
         remotePlayer = nil
         currentAudioFile = nil
+    }
+
+    private func handleTrackDidFinish() {
+        if loopMode == .single {
+            seek(to: 0)
+            play()
+        } else {
+            next()
+        }
     }
 
     func togglePlayPause() {
@@ -280,6 +373,10 @@ final class AudioPlaybackCoordinator {
     }
 
     func play() {
+        if currentAudioFile == nil && remotePlayer == nil && currentTrack.sourceID != "builtin_demo" {
+            startCurrentTrack(seekTo: currentTime)
+            return
+        }
         isPlaying = true
         if currentAudioFile != nil {
             if !engine.isRunning { try? engine.start() }
@@ -294,6 +391,7 @@ final class AudioPlaybackCoordinator {
 
     func pause() {
         isPlaying = false
+        isBuffering = false
         playerNode.pause()
         remotePlayer?.pause()
         tickerTask?.cancel()
@@ -342,6 +440,7 @@ final class AudioPlaybackCoordinator {
     func setSpeed(_ rate: Float) {
         playbackRate = rate
         timePitch.rate = rate
+        remotePlayer?.defaultRate = rate
         if isPlaying {
             remotePlayer?.rate = rate
         }
@@ -393,8 +492,10 @@ final class AudioPlaybackCoordinator {
         Task {
             if isCurrentFavorite {
                 await LibraryDatabase.shared.removeSong(songKey: track.songKey, from: LibraryDatabase.favoritesPlaylistID)
+                showToast("已从我的收藏移除")
             } else {
                 await LibraryDatabase.shared.addSong(track, to: LibraryDatabase.favoritesPlaylistID)
+                showToast("已添加到我的收藏")
             }
             await refreshFavoriteFlag()
         }
@@ -410,14 +511,28 @@ final class AudioPlaybackCoordinator {
             currentLyrics = LyricsParser.parse(raw, source: .embedded)
             return
         }
-        if track.platform.lowercased() == "wy" {
-            let mirrors = SourceOrchestrator.shared.activeBundleCloudServers
-            if !mirrors.isEmpty,
-               let cloudDoc = await LyricsParser.fetchFromCloudMirrors(songID: track.extraMeta["songmid"] ?? track.id, mirrors: mirrors) {
-                currentLyrics = cloudDoc
+
+        let mirrors = SourceOrchestrator.shared.activeBundleCloudServers
+        if track.platform.lowercased() == "wy", !mirrors.isEmpty,
+           let cloudDoc = await LyricsParser.fetchFromCloudMirrors(songID: track.extraMeta["songmid"] ?? track.id, mirrors: mirrors) {
+            currentLyrics = cloudDoc
+            return
+        }
+
+        if let wyID = await CloudCatalogSearchService.resolveWYSongID(for: track),
+           let wyRaw = await CloudCatalogSearchService.fetchWYLyricsRaw(songID: wyID) {
+            let doc = LyricsParser.parse(
+                wyRaw.lrc,
+                translationRaw: wyRaw.tlyric,
+                romanizationRaw: wyRaw.romalrc,
+                source: .platform
+            )
+            if !doc.lines.isEmpty {
+                currentLyrics = doc
                 return
             }
         }
+
         if let remote = await LyricsParser.fetchFromLRCLIB(title: track.title, artist: track.artist) {
             currentLyrics = remote
         } else {
@@ -431,15 +546,28 @@ final class AudioPlaybackCoordinator {
             while isPlaying && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled || !isPlaying { break }
+
+                if isResolvingSource {
+                    continue
+                }
+
                 if let remotePlayer {
+                    if let item = remotePlayer.currentItem, item.status == .failed {
+                        let msg = item.error?.localizedDescription ?? "音频地址失效或无法解码"
+                        RuntimeLog.shared.error("远程音频流失败: \(msg)")
+                        isBuffering = false
+                        pause()
+                        showToast("播放失败：\(msg)")
+                        break
+                    }
+                    isBuffering = (remotePlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate)
                     let t = remotePlayer.currentTime().seconds
                     if t.isFinite && t >= 0 { currentTime = t }
-                } else {
+                } else if currentAudioFile == nil && currentTrack.sourceID == "builtin_demo" {
                     currentTime += 0.1 * Double(playbackRate)
                 }
 
-                // Simulated spectrum motion when playing demo timeline without physical PCM file
-                if currentAudioFile == nil && remotePlayer == nil {
+                if currentAudioFile == nil && (remotePlayer != nil || currentTrack.sourceID == "builtin_demo") {
                     let phase = Date().timeIntervalSinceReferenceDate
                     currentEnergy = 0.45 + 0.35 * sin(phase * 4.2)
                     spectrumBands = (0..<24).map { i in
@@ -469,19 +597,15 @@ final class AudioPlaybackCoordinator {
                     )
                 }
 
-                if currentTime >= duration {
-                    if loopMode == .single {
-                        seek(to: 0)
-                    } else {
-                        next()
-                    }
+                if currentAudioFile == nil && remotePlayer == nil && currentTime >= duration {
+                    handleTrackDidFinish()
                 }
             }
         }
     }
 
     private func updateNowPlayingInfo() {
-        var info: [String: Any] = [
+        let info: [String: Any] = [
             MPMediaItemPropertyTitle: currentTrack.title,
             MPMediaItemPropertyArtist: currentTrack.artist,
             MPMediaItemPropertyAlbumTitle: currentTrack.album,
