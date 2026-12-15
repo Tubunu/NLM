@@ -9,6 +9,8 @@ struct HomeView: View {
     var onOpenSources: (() -> Void)? = nil
 
     @State private var selectedPlatform = "全部平台"
+    @State private var selectedCategory = "全部"
+    @State private var hotPage = 0
     @State private var layoutMode: HomePlaylistLayout = .grid2
     @State private var dailyOffset = 0
     @State private var localPlaylists: [Playlist] = []
@@ -17,6 +19,8 @@ struct HomeView: View {
     @State private var isLoadingFeed = false
     @State private var selectedPlaylist: Playlist?
     @State private var showPlatformPicker = false
+
+    private let hotCategories = ["全部", "华语", "欧美", "日语", "电子", "说唱", "轻音乐"]
 
     private var visibleDailyTracks: [Track] {
         guard dailyPool.count > 5 else { return dailyPool }
@@ -61,7 +65,10 @@ struct HomeView: View {
         .confirmationDialog("选择平台来源", isPresented: $showPlatformPicker) {
             let extra = sources.activeExternalChannels.map { $0.uppercased() }
             ForEach(["全部平台", "本地与NAS", "Navidrome", "WebDAV"] + extra, id: \.self) { p in
-                Button(p) { selectedPlatform = p }
+                Button(p) {
+                    selectedPlatform = p
+                    Task { await applyPlatformSelection(p) }
+                }
             }
         }
     }
@@ -71,7 +78,7 @@ struct HomeView: View {
         if !forceRefresh && !hotPlaylists.isEmpty { return }
 
         isLoadingFeed = true
-        async let fetchedHot = CloudCatalogSearchService.fetchHotPlaylists(limit: 12)
+        async let fetchedHot = CloudCatalogSearchService.fetchHotPlaylists(category: selectedCategory, limit: 12, offset: hotPage * 12)
         async let fetchedDaily = CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: "3778678", limit: 30)
 
         let (hot, daily) = await (fetchedHot, fetchedDaily)
@@ -82,6 +89,36 @@ struct HomeView: View {
             dailyPool = daily.tracks
         }
         isLoadingFeed = false
+    }
+
+    private func loadHotPlaylistsOnly() async {
+        isLoadingFeed = true
+        let hot = await CloudCatalogSearchService.fetchHotPlaylists(category: selectedCategory, limit: 12, offset: hotPage * 12)
+        if !hot.isEmpty {
+            hotPlaylists = hot
+        }
+        isLoadingFeed = false
+    }
+
+    private func applyPlatformSelection(_ platform: String) async {
+        let lower = platform.lowercased()
+        if ["wy", "kw", "kg", "tx", "mg"].contains(lower) {
+            isLoadingFeed = true
+            let list = await CloudCatalogSearchService.search(query: "热门", channels: [lower], limitPerChannel: 15)
+            if !list.isEmpty {
+                dailyPool = list
+                dailyOffset = 0
+            }
+            isLoadingFeed = false
+        } else if platform == "本地与NAS" {
+            let locals = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.localPlaylistID)
+            if !locals.isEmpty {
+                dailyPool = locals
+                dailyOffset = 0
+            }
+        } else {
+            await loadHomeData(forceRefresh: true)
+        }
     }
 
     private func coverTrack(for playlist: Playlist) -> Track {
@@ -284,7 +321,7 @@ struct HomeView: View {
 
     private var chartsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("音乐排行榜").font(.system(size: 18, weight: .bold))
+            Text("音乐排行榜 (\(CloudCatalogSearchService.builtinCharts.count))").font(.system(size: 18, weight: .bold))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(CloudCatalogSearchService.builtinCharts, id: \.id) { chart in
@@ -330,6 +367,26 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
             }
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(hotCategories, id: \.self) { cat in
+                        Button {
+                            selectedCategory = cat
+                            hotPage = 0
+                            Task { await loadHotPlaylistsOnly() }
+                        } label: {
+                            Text(cat)
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(selectedCategory == cat ? Color.accentColor : Color.secondary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(selectedCategory == cat ? .white : .primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             if layoutMode == .list {
                 NLInsetGroup {
                     ForEach(displayPlaylists) { pl in
@@ -365,6 +422,26 @@ struct HomeView: View {
                     }
                 }
             }
+
+            HStack {
+                Button("上一页") {
+                    guard hotPage > 0 else { return }
+                    hotPage -= 1
+                    Task { await loadHotPlaylistsOnly() }
+                }
+                .disabled(hotPage == 0)
+                Spacer()
+                Text("第 \(hotPage + 1) 页")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("下一页") {
+                    hotPage += 1
+                    Task { await loadHotPlaylistsOnly() }
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.top, 4)
         }
     }
 }

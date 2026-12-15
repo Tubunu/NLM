@@ -50,13 +50,53 @@ final class ShazamRecognizer: NSObject, SHSessionDelegate {
         }
     }
 
+    func recognizeAudioFile(url: URL) async {
+        stopRecognition()
+        matchedTitle = nil
+        matchedArtist = nil
+        matchedArtworkURL = nil
+        statusText = "正在提取本地音频指纹..."
+
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        do {
+            let file = try AVAudioFile(forReading: url)
+            let generator = SHSignatureGenerator()
+            let format = file.processingFormat
+            let frameCap: AVAudioFrameCount = 4096
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCap) else {
+                statusText = "无法创建音频缓冲区"
+                return
+            }
+
+            let maxFrames = AVAudioFramePosition(format.sampleRate * 12)
+            while file.framePosition < min(file.length, maxFrames) {
+                try file.read(into: buffer)
+                if buffer.frameLength == 0 { break }
+                try generator.append(buffer, at: nil)
+            }
+            let signature = generator.signature()
+            let shSession = SHSession()
+            shSession.delegate = self
+            self.session = shSession
+            isListening = true
+            statusText = "正在匹配声学指纹..."
+            shSession.match(signature)
+            RuntimeLog.shared.info("ShazamKit 本地音频文件识曲已提交: \(url.lastPathComponent)")
+        } catch {
+            statusText = "音频文件识别失败：\(error.localizedDescription)"
+            isListening = false
+        }
+    }
+
     func stopRecognition() {
         captureEngine?.inputNode.removeTap(onBus: 0)
         captureEngine?.stop()
         captureEngine = nil
         session = nil
         isListening = false
-        if matchedTitle == nil {
+        if matchedTitle == nil && !statusText.contains("失败") {
             statusText = "已停止识曲"
         }
     }
@@ -76,7 +116,7 @@ final class ShazamRecognizer: NSObject, SHSessionDelegate {
     }
 
     nonisolated func session(_ session: SHSession, didNotFindMatchFor signature: SHSignature, error: (any Error)?) {
-        let msg = error?.localizedDescription ?? "未匹配到曲目，请靠近音源重试"
+        let msg = error?.localizedDescription ?? "未匹配到曲目，请靠近音源或换一段重试"
         Task { @MainActor in
             self.statusText = msg
             self.stopRecognition()

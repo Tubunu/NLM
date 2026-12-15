@@ -2,26 +2,33 @@ import SwiftUI
 
 struct SwipeFeedView: View {
     @Environment(AudioPlaybackCoordinator.self) private var audio
+    @Environment(AppPreferences.self) private var prefs
     let onOpenSources: () -> Void
 
     @State private var feedMode: SwipeFeedMode = .recommended
-    @State private var feedLyricMode: LyricVisualMode = .amll
     @State private var feedTracks: [Track] = []
     @State private var isLoadingFeed = false
     @State private var showEQ = false
     @State private var showComments = false
     @State private var showSourceSwitch = false
     @State private var showAddToPlaylist = false
+    @State private var showSwipeAnimSettings = false
 
     var body: some View {
         ZStack {
-            AmbientMeshBackground(paletteHex: audio.currentTrack.paletteHex, showRings: false, energy: audio.currentEnergy)
+            AmbientMeshBackground(
+                paletteHex: audio.currentTrack.paletteHex,
+                showRings: prefs.playerBackgroundStyle == .rings,
+                energy: audio.currentEnergy,
+                backgroundStyle: prefs.playerBackgroundStyle
+            )
 
-            VStack(spacing: 0) {
+            VStack(spacing: 12) {
                 topModeBar
-                Spacer()
-                centerStage
-                Spacer()
+                centerHeader
+                liveSwipeLyricStage
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                playbackActionBar
             }
             .padding(.top, 10)
             .padding(.bottom, 146)
@@ -45,6 +52,7 @@ struct SwipeFeedView: View {
         .sheet(isPresented: $showComments) { CommentsSheetView(track: audio.currentTrack) }
         .sheet(isPresented: $showSourceSwitch) { SourceSwitchResolverSheet() }
         .sheet(isPresented: $showAddToPlaylist) { AddToPlaylistSheetView(track: audio.currentTrack) }
+        .sheet(isPresented: $showSwipeAnimSettings) { SwipeAnimationSettingsSheet() }
     }
 
     private func loadFeed(for mode: SwipeFeedMode, autoPlay: Bool) async {
@@ -97,9 +105,7 @@ struct SwipeFeedView: View {
             }
             Spacer()
             Button {
-                let modes: [LyricVisualMode] = [.amll, .giant, .drop, .star, .jump]
-                let idx = ((modes.firstIndex(of: feedLyricMode) ?? 0) + 1) % modes.count
-                feedLyricMode = modes[idx]
+                showSwipeAnimSettings = true
             } label: {
                 Image(systemName: "sparkles")
                     .font(.system(size: 14, weight: .semibold))
@@ -110,93 +116,85 @@ struct SwipeFeedView: View {
         }
     }
 
-    private var centerStage: some View {
-        let idx = audio.activeLyricIndex
-        let line = audio.currentLyrics.lines.indices.contains(idx) ? audio.currentLyrics.lines[idx] : nil
-        let nextLine = audio.currentLyrics.lines.indices.contains(idx + 1) ? audio.currentLyrics.lines[idx + 1] : nil
-
-        return VStack(alignment: .leading, spacing: 18) {
-            ZStack(alignment: .bottomTrailing) {
-                AlbumArtworkView(track: audio.currentTrack, cornerRadius: 20)
-                    .frame(width: 172, height: 172)
-                    .shadow(color: .black.opacity(0.4), radius: 22, y: 12)
+    private var centerHeader: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                AlbumArtworkView(track: audio.currentTrack, cornerRadius: 16)
+                    .frame(width: 82, height: 82)
+                    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
 
                 if audio.isResolvingSource || audio.isBuffering || isLoadingFeed {
                     ProgressView()
-                        .padding(8)
+                        .padding(6)
                         .background(.ultraThinMaterial, in: Circle())
-                        .padding(8)
                 }
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(audio.currentTrack.title)
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 18, weight: .bold))
                     .lineLimit(1)
                 Text("\(audio.currentTrack.artist) · \(audio.activeQuality.shortBadge)")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if let notice = audio.activeSourceNotice {
                     Text(notice)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(audio.needsSourceImportPrompt ? Color.accentColor : .secondary)
+                        .lineLimit(1)
                         .onTapGesture {
                             if audio.needsSourceImportPrompt { onOpenSources() }
                         }
                 }
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(line?.plainText ?? audio.currentTrack.title)
-                    .font(.system(size: 22, weight: .bold))
-                    .lineSpacing(3)
-                if let trans = line?.translation {
-                    Text(trans)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
-                } else if let nextText = nextLine?.plainText {
-                    Text(nextText)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Text("\(feedMode.rawValue) · \(feedLyricMode.rawValue)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-
-            HStack(spacing: 10) {
-                Button { advanceSwipe(-1) } label: {
-                    Label("上一首", systemImage: "chevron.up")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .nlLiquidGlass(in: Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
-
-                Button { audio.togglePlayPause() } label: {
-                    Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .nlLiquidGlass(in: Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
-
-                Button { advanceSwipe(1) } label: {
-                    Label("下一首", systemImage: "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .nlLiquidGlass(in: Capsule(), interactive: true)
-                }
-                .buttonStyle(.plain)
-            }
+            Spacer(minLength: 48)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, 52)
+    }
+
+    @ViewBuilder
+    private var liveSwipeLyricStage: some View {
+        let mode = prefs.swipeLyricMode == .cover ? .amll : prefs.swipeLyricMode
+        LyricsStageRouterView(
+            mode: mode,
+            audio: audio,
+            prefs: prefs,
+            onTapCoverLyrics: {},
+            onOpenArtist: {}
+        )
+        .padding(.trailing, 46)
+    }
+
+    private var playbackActionBar: some View {
+        HStack(spacing: 10) {
+            Button { advanceSwipe(-1) } label: {
+                Label("上一首", systemImage: "chevron.up")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .nlLiquidGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.plain)
+
+            Button { audio.togglePlayPause() } label: {
+                Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .nlLiquidGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.plain)
+
+            Button { advanceSwipe(1) } label: {
+                Label("下一首", systemImage: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .nlLiquidGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
     }
 
     private var rightActionRail: some View {
@@ -234,5 +232,37 @@ struct SwipeFeedView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct SwipeAnimationSettingsSheet: View {
+    @Environment(AppPreferences.self) private var prefs
+    @Environment(\.dismiss) private var dismiss
+
+    private let swipeModes: [LyricVisualMode] = [.amll, .giant, .drop, .star, .jump]
+
+    var body: some View {
+        @Bindable var bPrefs = prefs
+        NavigationStack {
+            Form {
+                Section("刷歌专属歌词动效（独立保存）") {
+                    Picker("动效模式", selection: $bPrefs.swipeLyricMode) {
+                        ForEach(swipeModes) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                }
+                Section("外观沿用播放页配置") {
+                    VStack(alignment: .leading) {
+                        Text("歌词字号：\(Int(prefs.lyricFontSize)) pt")
+                        Slider(value: $bPrefs.lyricFontSize, in: 18...34, step: 1)
+                    }
+                    Toggle("显示歌词翻译", isOn: $bPrefs.showLyricTranslation)
+                    Toggle("显示歌词罗马音", isOn: $bPrefs.showLyricRomanization)
+                }
+            }
+            .navigationTitle("刷歌动画设置")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
+        }
     }
 }

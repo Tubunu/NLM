@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct FullPlayerView: View {
     @Environment(AudioPlaybackCoordinator.self) private var audio
@@ -13,8 +14,10 @@ struct FullPlayerView: View {
     @State private var showSourceSwitch = false
     @State private var showQualityPicker = false
     @State private var showArtistSheet = false
+    @State private var showAlbumSheet = false
     @State private var showAddToPlaylist = false
     @State private var showSourceSettings = false
+    @State private var showLyricSettings = false
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
 
@@ -23,7 +26,8 @@ struct FullPlayerView: View {
             AmbientMeshBackground(
                 paletteHex: audio.currentTrack.paletteHex,
                 showRings: prefs.showAlbumRings,
-                energy: audio.currentEnergy
+                energy: audio.currentEnergy,
+                backgroundStyle: prefs.playerBackgroundStyle
             )
 
             VStack(spacing: 12) {
@@ -36,7 +40,14 @@ struct FullPlayerView: View {
                     onTapCoverLyrics: {
                         withAnimation(.spring) { visualMode = .amll }
                     },
-                    onOpenArtist: { showArtistSheet = true }
+                    onOpenArtist: {
+                        let albId = audio.currentTrack.extraMeta["albumId"] ?? ""
+                        if !albId.isEmpty && albId.allSatisfy(\.isNumber) {
+                            showAlbumSheet = true
+                        } else {
+                            showArtistSheet = true
+                        }
+                    }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -70,6 +81,15 @@ struct FullPlayerView: View {
             .padding(.bottom, 20)
         }
         .preferredColorScheme(.dark)
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = prefs.keepScreenAwakeInPlayer
+        }
+        .onChange(of: prefs.keepScreenAwakeInPlayer) { _, newVal in
+            UIApplication.shared.isIdleTimerDisabled = newVal
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .sheet(isPresented: $showEQ) { EqualizerSheetView() }
         .sheet(isPresented: $showQueue) { QueueSheetView() }
         .sheet(isPresented: $showComments) { CommentsSheetView(track: audio.currentTrack) }
@@ -78,8 +98,16 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showQualityPicker) { QualityPickerSheetView() }
         .sheet(isPresented: $showAddToPlaylist) { AddToPlaylistSheetView(track: audio.currentTrack) }
         .sheet(isPresented: $showSourceSettings) { SourceSettingsView() }
+        .sheet(isPresented: $showLyricSettings) { LyricSettingsSheetView() }
         .sheet(isPresented: $showArtistSheet) {
             ArtistTracksSheetView(artistName: audio.currentTrack.artist)
+        }
+        .sheet(isPresented: $showAlbumSheet) {
+            AlbumDetailSheetView(
+                albumID: audio.currentTrack.extraMeta["albumId"] ?? "",
+                albumName: audio.currentTrack.album,
+                artistName: audio.currentTrack.artist
+            )
         }
     }
 
@@ -116,10 +144,29 @@ struct FullPlayerView: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            Button { prefs.showAlbumRings.toggle() } label: {
-                Image(systemName: "circle.circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(prefs.showAlbumRings ? Color.accentColor : .white.opacity(0.8))
+            Menu {
+                Button { prefs.showAlbumRings.toggle() } label: {
+                    Label(prefs.showAlbumRings ? "关闭年轮扩散" : "开启年轮扩散", systemImage: "circle.circle")
+                }
+                Button { prefs.lyricOffsetMs -= 500; audio.showToast("歌词提前 0.5 秒") } label: {
+                    Label("歌词提前 0.5s", systemImage: "backward.frame")
+                }
+                Button { prefs.lyricOffsetMs += 500; audio.showToast("歌词延后 0.5 秒") } label: {
+                    Label("歌词延后 0.5s", systemImage: "forward.frame")
+                }
+                Button { Task { await audio.refreshLyrics() } } label: {
+                    Label("重新检索歌词", systemImage: "arrow.clockwise")
+                }
+                Button { showArtistSheet = true } label: {
+                    Label("查看歌手作品", systemImage: "person.wave.2")
+                }
+                Button { showLyricSettings = true } label: {
+                    Label("歌词与动效设置", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 34, height: 34)
             }
         }
@@ -243,7 +290,7 @@ struct FullPlayerView: View {
                     Task {
                         if let resolved = await SourceOrchestrator.shared.resolvePlayableStream(for: audio.currentTrack, expectedQuality: audio.activeQuality) {
                             let lrc = audio.currentLyrics.lines.map(\.plainText).joined(separator: "\n")
-                            DownloadManager.shared.enqueue(track: audio.currentTrack, resolvedURL: resolved.url, quality: resolved.quality, lyrics: lrc)
+                            DownloadManager.shared.enqueue(track: audio.currentTrack, resolvedURL: resolved.url, quality: resolved.quality, lyrics: lrc, headers: resolved.httpHeaders)
                             audio.showToast("已开始下载：\(audio.currentTrack.title) (\(resolved.quality.shortBadge))")
                         } else {
                             audio.showToast("当前歌曲暂无可下载直链")

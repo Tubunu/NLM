@@ -24,7 +24,8 @@ struct NLmusicApp: App {
                         .environment(sources)
                         .environment(downloads)
                         .preferredColorScheme(NLThemePalette.colorScheme(for: prefs.themeMode))
-                        .tint(NLThemePalette.accentColor(for: prefs.accentPreset, dynamicCoverColor: nil))
+                        .tint(NLThemePalette.accentColor(for: prefs.accentPreset, dynamicCoverColor: audio.dynamicCoverColor))
+                        .dynamicTypeSize(mappedDynamicTypeSize(prefs.uiScalePercent))
                         .onOpenURL { url in
                             guard url.isFileURL else { return }
                             let ext = url.pathExtension.lowercased()
@@ -48,6 +49,13 @@ struct NLmusicApp: App {
                 }
             }
         }
+    }
+
+    private func mappedDynamicTypeSize(_ percent: Double) -> DynamicTypeSize {
+        if percent <= 90 { return .small }
+        if percent < 105 { return .large }
+        if percent < 112 { return .xLarge }
+        return .xxLarge
     }
 }
 

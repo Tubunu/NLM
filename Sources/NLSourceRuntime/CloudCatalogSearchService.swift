@@ -10,7 +10,14 @@ enum CloudCatalogSearchService {
         ("3778678", "热歌榜", "全网高口碑热播循环", ["#27293D", "#181924", "#9A9CEA"]),
         ("3779629", "新歌榜", "本周热门新曲速递", ["#1A383A", "#0F2224", "#7BC6B7"]),
         ("2884035", "原创榜", "独立音乐人原创精选", ["#3B2E5A", "#1C152B", "#C084FC"]),
-        ("71385702", "ACG 音乐榜", "二次元与动漫原声热榜", ["#1C2E4A", "#0E1829", "#74B9FF"])
+        ("2250011882", "抖音热歌榜", "短视频热门旋律集合", ["#4A1D3D", "#210B1B", "#FF7EB6"]),
+        ("2809513713", "欧美热歌榜", "欧美流行与榜单金曲", ["#1E3354", "#0E1A2E", "#70A1FF"]),
+        ("991319590", "说唱榜", "中文说唱与节奏先锋", ["#3D2616", "#1C1109", "#F7B731"]),
+        ("1978921795", "电音榜", "EDM 与舞曲能量榜", ["#143347", "#091824", "#45AAF2"]),
+        ("71384707", "古典榜", "古典乐与交响选辑", ["#362F28", "#1A1612", "#D1B38A"]),
+        ("71385702", "ACG 音乐榜", "二次元与动漫原声热榜", ["#1C2E4A", "#0E1829", "#74B9FF"]),
+        ("2617766278", "怀旧金曲榜", "华语经典岁月留声", ["#422C1D", "#20140C", "#E0A96D"]),
+        ("5338990334", "影视金曲榜", "电影与剧集原声精选", ["#283440", "#141A21", "#95AFC0"])
     ]
 
     static func search(query: String, channels: [String], limitPerChannel: Int = 10) async -> [Track] {
@@ -72,14 +79,14 @@ enum CloudCatalogSearchService {
         return orderedTargets.compactMap { bestByChannel[$0] }
     }
 
-    // MARK: - Live Discovery: Hot Playlists, Charts, Details, Lyrics & Comments
-    static func fetchHotPlaylists(limit: Int = 12) async -> [Playlist] {
+    // MARK: - Live Discovery: Hot Playlists, Charts, Albums, Details, Lyrics & Comments
+    static func fetchHotPlaylists(category: String = "全部", limit: Int = 12, offset: Int = 0) async -> [Playlist] {
         var comps = URLComponents(string: "https://music.163.com/api/playlist/list")
         comps?.queryItems = [
-            URLQueryItem(name: "cat", value: "全部"),
+            URLQueryItem(name: "cat", value: category),
             URLQueryItem(name: "order", value: "hot"),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "offset", value: "0")
+            URLQueryItem(name: "offset", value: String(offset))
         ]
         guard let url = comps?.url,
               let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]),
@@ -95,12 +102,69 @@ enum CloudCatalogSearchService {
             return Playlist(
                 id: "cloud_wy_\(idStr)",
                 name: name,
-                platform: "云端精选",
+                platform: category == "全部" ? "云端精选" : category,
                 coverURL: cover,
                 isAccountSynced: false,
                 trackCount: trackCount
             )
         }
+    }
+
+    static func searchPlaylists(query: String, limit: Int = 15) async -> [Playlist] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://music.163.com/api/cloudsearch/pc")
+        comps?.queryItems = [
+            URLQueryItem(name: "s", value: trimmed),
+            URLQueryItem(name: "type", value: "1000"),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "offset", value: "0")
+        ]
+        guard let url = comps?.url,
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]),
+              let result = json["result"] as? [String: Any],
+              let items = result["playlists"] as? [[String: Any]] else { return [] }
+
+        return items.compactMap { item in
+            guard let rawID = item["id"] else { return nil }
+            let idStr = "\(rawID)"
+            let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !idStr.isEmpty, !name.isEmpty else { return nil }
+            let cover = httpsCover(item["coverImgUrl"] as? String) ?? ""
+            let trackCount = (item["trackCount"] as? Int) ?? 0
+            return Playlist(
+                id: "cloud_wy_\(idStr)",
+                name: name,
+                platform: "云端歌单",
+                coverURL: cover,
+                isAccountSynced: false,
+                trackCount: trackCount
+            )
+        }
+    }
+
+    static func fetchAlbumDetail(albumID: String) async -> AlbumDetail? {
+        let cleanID = albumID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID.allSatisfy(\.isNumber),
+              let url = URL(string: "https://music.163.com/api/album/\(cleanID)"),
+              let json = await fetchJSON(url: url, headers: ["Referer": "https://music.163.com/"]),
+              let album = json["album"] as? [String: Any] else { return nil }
+
+        let name = (album["name"] as? String) ?? "专辑 \(cleanID)"
+        let artist = ((album["artist"] as? [String: Any])?["name"] as? String) ?? "未知歌手"
+        let cover = httpsCover(album["picUrl"] as? String) ?? ""
+        let desc = (album["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pubMs = (album["publishTime"] as? Double) ?? 0
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        let pubStr = pubMs > 0 ? fmt.string(from: Date(timeIntervalSince1970: pubMs / 1000.0)) : ""
+        let rawSongs = (json["songs"] as? [[String: Any]]) ?? []
+        let tracks = rawSongs.compactMap { parseWYSongObject($0) }
+        return AlbumDetail(id: cleanID, name: name, artist: artist, coverURL: cover, description: desc, publishDate: pubStr, tracks: tracks)
+    }
+
+    static func normalizeTitleArtistKey(title: String, artist: String) -> String {
+        "\(normalizeText(title))::\(normalizeText(artist))"
     }
 
     static func fetchPlaylistDetail(wyPlaylistID: String, limit: Int = 100) async -> (playlist: Playlist, tracks: [Track])? {

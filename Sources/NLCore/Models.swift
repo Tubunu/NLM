@@ -23,6 +23,7 @@ enum AudioQuality: String, CaseIterable, Codable, Identifiable, Sendable {
     case lossless = "LOSSLESS"
     case hires = "HIRES"
     case atmos = "ATMOS"
+    case atmosPlus = "ATMOS_PLUS"
     case master = "MASTER"
 
     var id: String { rawValue }
@@ -33,6 +34,7 @@ enum AudioQuality: String, CaseIterable, Codable, Identifiable, Sendable {
         case .lossless: return "无损 · FLAC"
         case .hires: return "Hi-Res · 96kHz"
         case .atmos: return "全景声 · Spatial"
+        case .atmosPlus: return "臻品全景声 2.0"
         case .master: return "母带 · 24bit"
         }
     }
@@ -43,12 +45,14 @@ enum AudioQuality: String, CaseIterable, Codable, Identifiable, Sendable {
         case .lossless: return "LOSSLESS"
         case .hires: return "HI-RES"
         case .atmos: return "SPATIAL"
+        case .atmosPlus: return "ATMOS+"
         case .master: return "MASTER"
         }
     }
     var fallbackOrder: [AudioQuality] {
         switch self {
-        case .master: return [.master, .atmos, .hires, .lossless, .high, .standard]
+        case .master: return [.master, .atmosPlus, .atmos, .hires, .lossless, .high, .standard]
+        case .atmosPlus: return [.atmosPlus, .atmos, .hires, .lossless, .high, .standard]
         case .atmos: return [.atmos, .hires, .lossless, .high, .standard]
         case .hires: return [.hires, .lossless, .high, .standard]
         case .lossless: return [.lossless, .high, .standard]
@@ -56,6 +60,24 @@ enum AudioQuality: String, CaseIterable, Codable, Identifiable, Sendable {
         case .standard: return [.standard]
         }
     }
+}
+
+enum PlayerBackgroundStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case coverFluid = "封面流体"
+    case blur = "沉浸模糊"
+    case rings = "年轮扩散"
+    case wave = "动感波光"
+    case aurora = "虹光"
+    case solid = "深邃纯色"
+
+    var id: String { rawValue }
+}
+
+enum DropLyricStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case word = "逐字掉落"
+    case line = "整句坠落"
+
+    var id: String { rawValue }
 }
 
 enum LoopMode: String, CaseIterable, Codable, Sendable {
@@ -451,6 +473,34 @@ struct DownloadTask: Identifiable, Codable, Hashable, Sendable {
     var localRelativePath: String?
     var errorMessage: String?
     var createdAt: Int64
+    var resolvedURLString: String? = nil
+    var trackSnapshot: Track? = nil
+}
+
+struct TopSongStat: Identifiable, Hashable, Sendable {
+    var id: String { trackKey }
+    var trackKey: String
+    var title: String
+    var artist: String
+    var platform: String
+    var totalMillis: Int64
+    var totalPlays: Int
+}
+
+struct AlbumDetail: Identifiable, Sendable {
+    var id: String
+    var name: String
+    var artist: String
+    var coverURL: String
+    var description: String
+    var publishDate: String
+    var tracks: [Track]
+}
+
+struct PersistedPlaybackState: Codable, Sendable {
+    var queue: [Track]
+    var currentIndex: Int
+    var currentTime: Double
 }
 
 struct ListeningDayBucket: Identifiable, Hashable, Sendable {

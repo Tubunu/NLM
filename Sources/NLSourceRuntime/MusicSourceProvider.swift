@@ -468,6 +468,14 @@ final class SourceOrchestrator {
         return found
     }
 
+    func importLocalFiles(_ urls: [URL]) async -> [Track] {
+        let found = await localProvider.importSingleFiles(urls)
+        for t in found {
+            await LibraryDatabase.shared.addSong(t, to: LibraryDatabase.localPlaylistID)
+        }
+        return found
+    }
+
     func searchAll(query: String, platformFilter: String? = nil) async -> [Track] {
         var results: [Track] = []
         let filter = (platformFilter ?? "ALL").uppercased()
@@ -788,7 +796,7 @@ private extension AudioQuality {
         case .standard: return "128k"
         case .high: return "320k"
         case .lossless: return "flac"
-        case .hires, .atmos, .master: return "flac24bit"
+        case .hires, .atmos, .atmosPlus, .master: return "flac24bit"
         }
     }
 }

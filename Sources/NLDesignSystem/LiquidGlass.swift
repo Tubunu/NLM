@@ -54,7 +54,8 @@ struct NLLiquidGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     private func fallbackGlass(content: Content) -> some View {
-        content
+        let blurFactor = max(0.5, min(1.5, AppPreferences.shared.glassBlurRadius / 32.0))
+        return content
             .background(.ultraThinMaterial, in: shape)
             .overlay {
                 shape.strokeBorder(
@@ -70,7 +71,7 @@ struct NLLiquidGlassModifier<S: InsettableShape>: ViewModifier {
                     lineWidth: 0.6
                 )
             }
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.10), radius: 18, x: 0, y: 10)
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 * blurFactor : 0.10 * blurFactor), radius: 18 * blurFactor, x: 0, y: 10)
     }
 }
 

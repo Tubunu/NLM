@@ -29,16 +29,19 @@ enum LyricsParser {
             }
 
             let words: [LyricWord]
-            if body.contains("<") {
+            if body.contains("<") && body.contains(">") {
                 hasWordTiming = true
                 words = parseInlineWordTags(body, lineStartMs: entry.startMs, lineIdx: lineIdx)
-            } else {
-                let chunks = tokenizePhrase(body)
-                let estTotal = 3600
-                let perWord = max(240, estTotal / max(1, chunks.count))
-                words = chunks.enumerated().map { wi, txt in
-                    LyricWord(id: "\(lineIdx)_\(wi)", text: txt, startMs: entry.startMs + wi * perWord, durationMs: wi == chunks.count - 1 ? 820 : perWord)
+            } else if body.contains("(") && body.contains(")") && body.contains(",") {
+                let yrcWords = parseYRCParenWordTags(body, lineIdx: lineIdx)
+                if !yrcWords.isEmpty {
+                    hasWordTiming = true
+                    words = yrcWords
+                } else {
+                    words = buildEstimatedWords(body, lineStartMs: entry.startMs, lineIdx: lineIdx)
                 }
+            } else {
+                words = buildEstimatedWords(body, lineStartMs: entry.startMs, lineIdx: lineIdx)
             }
 
             parsed.append(
@@ -102,7 +105,43 @@ enum LyricsParser {
         return best?.text
     }
 
+    private static func buildEstimatedWords(_ body: String, lineStartMs: Int, lineIdx: Int) -> [LyricWord] {
+        let chunks = tokenizePhrase(body)
+        let estTotal = 3600
+        let perWord = max(240, estTotal / max(1, chunks.count))
+        return chunks.enumerated().map { wi, txt in
+            LyricWord(id: "\(lineIdx)_\(wi)", text: txt, startMs: lineStartMs + wi * perWord, durationMs: wi == chunks.count - 1 ? 820 : perWord)
+        }
+    }
+
+    private static func parseYRCParenWordTags(_ body: String, lineIdx: Int) -> [LyricWord] {
+        // Matches YRC/QRC token pattern: (startMs,durationMs)text
+        guard let rx = try? NSRegularExpression(pattern: "\\((\\d+),(\\d+)(?:,\\d+)?\\)([^\\(]+)") else { return [] }
+        let ns = body as NSString
+        let matches = rx.matches(in: body, range: NSRange(location: 0, length: ns.length))
+        return matches.enumerated().compactMap { idx, m in
+            guard m.numberOfRanges >= 4 else { return nil }
+            let start = Int(ns.substring(with: m.range(at: 1))) ?? 0
+            let dur = max(120, Int(ns.substring(with: m.range(at: 2))) ?? 350)
+            let txt = ns.substring(with: m.range(at: 3))
+            guard !txt.isEmpty else { return nil }
+            return LyricWord(id: "\(lineIdx)_\(idx)", text: txt, startMs: start, durationMs: dur)
+        }
+    }
+
     private static func parseInlineWordTags(_ body: String, lineStartMs: Int, lineIdx: Int) -> [LyricWord] {
+        if let rx = try? NSRegularExpression(pattern: "<(\\d+),(\\d+)(?:,\\d+)?>([^<]+)") {
+            let ns = body as NSString
+            let matches = rx.matches(in: body, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                return matches.enumerated().compactMap { idx, m in
+                    let offset = Int(ns.substring(with: m.range(at: 1))) ?? (idx * 350)
+                    let dur = max(120, Int(ns.substring(with: m.range(at: 2))) ?? 350)
+                    let txt = ns.substring(with: m.range(at: 3))
+                    return LyricWord(id: "\(lineIdx)_\(idx)", text: txt, startMs: lineStartMs + offset, durationMs: dur)
+                }
+            }
+        }
         let stripped = body.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
         let parts = tokenizePhrase(stripped)
         return parts.enumerated().map { idx, txt in

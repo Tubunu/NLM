@@ -14,15 +14,15 @@ struct LyricsStageRouterView: View {
         case .amll:
             AMLLLyricsStageView(audio: audio, prefs: prefs)
         case .vinyl:
-            VinylRecordStageView(audio: audio)
+            VinylRecordStageView(audio: audio, prefs: prefs)
         case .giant:
-            GiantScreenLyricStageView(audio: audio)
+            GiantScreenLyricStageView(audio: audio, prefs: prefs)
         case .drop:
-            MiSideDropLyricStageView(audio: audio)
+            MiSideDropLyricStageView(audio: audio, prefs: prefs)
         case .star:
-            StardriftGalaxyLyricStageView(audio: audio)
+            StardriftGalaxyLyricStageView(audio: audio, prefs: prefs)
         case .jump:
-            BeatJumpLyricStageView(audio: audio)
+            BeatJumpLyricStageView(audio: audio, prefs: prefs)
         }
     }
 }
@@ -86,7 +86,7 @@ struct CoverPortraitStageView: View {
     }
 }
 
-/// AMLL 逐字歌词（景深模糊 + 长音强调 + 对唱左右对齐 + 点击跳转）
+/// AMLL 逐字歌词（景深模糊 + 长音强调 + 读字光罩 + 对唱左右对齐 + 间奏提示 + 回到当前歌词）
 struct AMLLLyricsStageView: View {
     let audio: AudioPlaybackCoordinator
     let prefs: AppPreferences
@@ -94,123 +94,172 @@ struct AMLLLyricsStageView: View {
 
     var body: some View {
         let activeIdx = audio.activeLyricIndex
-        let currentMs = Int(audio.currentTime * 1000)
+        let currentMs = Int(audio.currentTime * 1000) + prefs.lyricOffsetMs
+        let baseSize = CGFloat(prefs.lyricFontSize)
 
         ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    ForEach(Array(audio.currentLyrics.lines.enumerated()), id: \.element.id) { idx, line in
-                        let dist = abs(idx - activeIdx)
-                        let blurRadius: CGFloat = (prefs.amllDepthBlurEnabled && !userDragging && dist > 0) ? min(5.5, CGFloat(dist) * 1.45) : 0
-                        let isDuetRight = line.role == .male
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(audio.currentLyrics.lines.enumerated()), id: \.element.id) { idx, line in
+                            let dist = abs(idx - activeIdx)
+                            let blurRadius: CGFloat = (prefs.amllDepthBlurEnabled && !userDragging && dist > 0) ? min(5.5, CGFloat(dist) * 1.45) : 0
+                            let isDuetRight = line.role == .male
+                            let hasInterludeAfter = (idx + 1 < audio.currentLyrics.lines.count)
+                                && (audio.currentLyrics.lines[idx + 1].startMs - line.endMs >= 8_000)
 
-                        VStack(alignment: isDuetRight ? .trailing : .leading, spacing: 4) {
-                            HStack(spacing: 2) {
-                                ForEach(line.words) { word in
-                                    let isSung = idx < activeIdx || (idx == activeIdx && currentMs >= word.startMs)
-                                    let weight: Font.Weight = (isSung && word.isSustained && prefs.amllSustainedWeightEnabled) ? .black : (isSung ? .bold : .semibold)
-                                    Text(word.text)
-                                        .font(.system(size: idx == activeIdx ? 25 : 22, weight: weight))
-                                        .foregroundStyle(isSung ? .white : .white.opacity(0.42))
-                                        .scaleEffect(isSung && word.isSustained && prefs.amllSustainedWeightEnabled ? 1.04 : 1.0)
-                                        .animation(.easeOut(duration: 0.2), value: isSung)
+                            VStack(alignment: isDuetRight ? .trailing : .leading, spacing: 4) {
+                                HStack(spacing: 2) {
+                                    ForEach(line.words) { word in
+                                        let isSung = idx < activeIdx || (idx == activeIdx && currentMs >= word.startMs)
+                                        let weight: Font.Weight = (isSung && word.isSustained && prefs.amllSustainedWeightEnabled) ? .black : (isSung ? .bold : .semibold)
+                                        let isCurrentWord = (idx == activeIdx && currentMs >= word.startMs && currentMs <= word.startMs + word.durationMs)
+                                        Text(word.text)
+                                            .font(.system(size: idx == activeIdx ? baseSize : max(16, baseSize - 3), weight: weight))
+                                            .foregroundStyle(isSung ? .white : .white.opacity(0.42))
+                                            .shadow(color: (isCurrentWord && prefs.amllWordGlowEnabled) ? .white.opacity(0.65) : .clear, radius: 8)
+                                            .scaleEffect(isSung && word.isSustained && prefs.amllSustainedWeightEnabled ? 1.04 : 1.0)
+                                            .animation(.easeOut(duration: 0.2), value: isSung)
+                                    }
+                                }
+                                if prefs.showLyricTranslation, let trans = line.translation {
+                                    Text(trans)
+                                        .font(.system(size: max(12, baseSize * 0.54)))
+                                        .foregroundStyle(.white.opacity(0.62))
+                                }
+                                if prefs.showLyricRomanization, let roma = line.romanization {
+                                    Text(roma)
+                                        .font(.system(size: max(10, baseSize * 0.45)))
+                                        .foregroundStyle(.white.opacity(0.42))
+                                }
+
+                                if hasInterludeAfter && idx == activeIdx && currentMs > line.endMs {
+                                    HStack(spacing: 6) {
+                                        ForEach(0..<3, id: \.self) { _ in
+                                            Circle()
+                                                .fill(.white.opacity(0.65))
+                                                .frame(width: 6, height: 6)
+                                        }
+                                    }
+                                    .padding(.top, 8)
                                 }
                             }
-                            if prefs.showLyricTranslation, let trans = line.translation {
-                                Text(trans)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.white.opacity(0.62))
-                            }
-                            if prefs.showLyricRomanization, let roma = line.romanization {
-                                Text(roma)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.white.opacity(0.42))
+                            .frame(maxWidth: .infinity, alignment: isDuetRight ? .trailing : .leading)
+                            .blur(radius: blurRadius)
+                            .opacity(idx == activeIdx ? 1.0 : max(0.26, 0.72 - Double(dist) * 0.16))
+                            .id(idx)
+                            .onTapGesture {
+                                userDragging = false
+                                audio.seek(to: Double(line.startMs) / 1000.0)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: isDuetRight ? .trailing : .leading)
-                        .blur(radius: blurRadius)
-                        .opacity(idx == activeIdx ? 1.0 : max(0.26, 0.72 - Double(dist) * 0.16))
-                        .id(idx)
-                        .onTapGesture {
-                            audio.seek(to: Double(line.startMs) / 1000.0)
+                    }
+                    .padding(.vertical, 64)
+                }
+                .simultaneousGesture(
+                    DragGesture()
+                        .onChanged { _ in userDragging = true }
+                        .onEnded { _ in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { userDragging = false }
+                        }
+                )
+                .onChange(of: activeIdx) { _, newIdx in
+                    if !userDragging {
+                        withAnimation(.spring(duration: 0.45)) {
+                            proxy.scrollTo(newIdx, anchor: .center)
                         }
                     }
                 }
-                .padding(.vertical, 64)
-            }
-            .simultaneousGesture(
-                DragGesture()
-                    .onChanged { _ in userDragging = true }
-                    .onEnded { _ in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { userDragging = false }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.14),
+                            .init(color: .black, location: 0.82),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                if userDragging {
+                    Button {
+                        userDragging = false
+                        withAnimation(.spring(duration: 0.4)) {
+                            proxy.scrollTo(activeIdx, anchor: .center)
+                        }
+                    } label: {
+                        Label("回到当前歌词", systemImage: "scope")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .nlLiquidGlass(in: Capsule(), interactive: true)
                     }
-            )
-            .onChange(of: activeIdx) { _, newIdx in
-                if !userDragging {
-                    withAnimation(.spring(duration: 0.45)) {
-                        proxy.scrollTo(newIdx, anchor: .center)
-                    }
+                    .buttonStyle(.plain)
+                    .padding(10)
                 }
             }
         }
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .black, location: 0.14),
-                    .init(color: .black, location: 0.82),
-                    .init(color: .clear, location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
     }
 }
 
-/// 黑胶唱片 + 机械唱臂
+/// 黑胶唱片 + 机械唱臂 + 光泽/大小调节
 struct VinylRecordStageView: View {
     let audio: AudioPlaybackCoordinator
+    let prefs: AppPreferences
 
     var body: some View {
         let idx = audio.activeLyricIndex
         let line = audio.currentLyrics.lines.indices.contains(idx) ? audio.currentLyrics.lines[idx].plainText : audio.currentTrack.title
+        let nextLine = audio.currentLyrics.lines.indices.contains(idx + 1) ? audio.currentLyrics.lines[idx + 1].plainText : ""
+        let discSize = 224.0 * prefs.vinylDiscScale
 
-        VStack(spacing: 20) {
+        VStack(spacing: 18) {
             ZStack(alignment: .topTrailing) {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { tl in
                     let angle = audio.isPlaying ? tl.date.timeIntervalSinceReferenceDate * 24.0 : 0
                     ZStack {
                         Circle()
                             .fill(
-                                AngularGradient(
-                                    colors: [.white.opacity(0.08), .clear, .white.opacity(0.06), .clear],
-                                    center: .center
-                                )
+                                prefs.vinylGlossEnabled
+                                    ? AngularGradient(colors: [.white.opacity(0.11), .clear, .white.opacity(0.08), .clear], center: .center)
+                                    : AngularGradient(colors: [.clear, .clear], center: .center)
                             )
                             .background(Circle().fill(Color(white: 0.08)))
                             .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1))
-                            .frame(width: 230, height: 230)
+                            .frame(width: discSize, height: discSize)
 
-                        AlbumArtworkView(track: audio.currentTrack, cornerRadius: 52)
-                            .frame(width: 102, height: 102)
+                        AlbumArtworkView(track: audio.currentTrack, cornerRadius: discSize * 0.24)
+                            .frame(width: discSize * 0.45, height: discSize * 0.45)
                     }
                     .rotationEffect(.degrees(angle))
                 }
 
-                Capsule()
-                    .fill(LinearGradient(colors: [.white, .gray], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 82, height: 9)
-                    .rotationEffect(.degrees(audio.isPlaying ? -6 : -28), anchor: .trailing)
-                    .animation(.spring(duration: 0.55), value: audio.isPlaying)
-                    .offset(x: 6, y: 12)
+                if prefs.vinylTonearmEnabled {
+                    Capsule()
+                        .fill(LinearGradient(colors: [.white, .gray], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 82, height: 9)
+                        .rotationEffect(.degrees(audio.isPlaying ? -6 : -28), anchor: .trailing)
+                        .animation(.spring(duration: 0.55), value: audio.isPlaying)
+                        .offset(x: 6, y: 12)
+                }
             }
 
-            Text(line)
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
+            VStack(spacing: 4) {
+                Text(line)
+                    .font(.system(size: max(16, CGFloat(prefs.lyricFontSize) * 0.78), weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                if !nextLine.isEmpty {
+                    Text(nextLine)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 16)
         }
     }
 }
@@ -218,12 +267,13 @@ struct VinylRecordStageView: View {
 /// 巨幕排版动效
 struct GiantScreenLyricStageView: View {
     let audio: AudioPlaybackCoordinator
+    let prefs: AppPreferences
 
     var body: some View {
         let idx = audio.activeLyricIndex
         let line = audio.currentLyrics.lines.indices.contains(idx) ? audio.currentLyrics.lines[idx] : nil
         let mainText = line?.plainText ?? audio.currentTrack.title
-        let heavyToken = line?.words.last?.text ?? mainText
+        let heavyToken = line?.words.max(by: { $0.durationMs < $1.durationMs })?.text ?? line?.words.last?.text ?? mainText
 
         ZStack(alignment: .leading) {
             Text(heavyToken)
@@ -234,7 +284,7 @@ struct GiantScreenLyricStageView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 Text(mainText)
-                    .font(.system(size: 32, weight: .black))
+                    .font(.system(size: max(26, CGFloat(prefs.lyricFontSize) + 8), weight: .black))
                     .foregroundStyle(.white)
                     .lineSpacing(4)
                 Text(line?.translation ?? audio.currentTrack.title)
@@ -249,20 +299,23 @@ struct GiantScreenLyricStageView: View {
     }
 }
 
-/// MiSide 物理重力掉落
+/// MiSide 物理重力掉落（支持整句坠落与逐字掉落）
 struct MiSideDropLyricStageView: View {
     let audio: AudioPlaybackCoordinator
+    let prefs: AppPreferences
 
     var body: some View {
         let idx = audio.activeLyricIndex
         let line = audio.currentLyrics.lines.indices.contains(idx) ? audio.currentLyrics.lines[idx] : nil
         let chars = Array(line?.plainText ?? audio.currentTrack.title).map(String.init)
-        let currentMs = Int(audio.currentTime * 1000)
+        let currentMs = Int(audio.currentTime * 1000) + prefs.lyricOffsetMs
         let progress = line.map { Double(max(0, currentMs - $0.startMs)) / Double(max(1, $0.endMs - $0.startMs)) } ?? 0
-        let fallenCount = Int(min(1.0, progress) * Double(chars.count))
+        let fallenCount = prefs.dropLyricStyle == .line
+            ? (progress >= 0.85 ? chars.count : 0)
+            : Int(min(1.0, progress) * Double(chars.count))
 
         VStack {
-            Text("GRAVITY DROP LYRICS")
+            Text("GRAVITY DROP · \(prefs.dropLyricStyle.rawValue)")
                 .font(.system(size: 11, weight: .bold))
                 .tracking(1.6)
                 .foregroundStyle(.white.opacity(0.45))
@@ -273,7 +326,7 @@ struct MiSideDropLyricStageView: View {
                 ForEach(Array(chars.enumerated()), id: \.offset) { ci, ch in
                     let fallen = ci < fallenCount
                     Text(ch)
-                        .font(.system(size: 25, weight: .heavy))
+                        .font(.system(size: max(20, CGFloat(prefs.lyricFontSize)), weight: .heavy))
                         .foregroundStyle(.white.opacity(fallen ? 0.24 : 1.0))
                         .offset(y: fallen ? 120 : 0)
                         .rotationEffect(.degrees(fallen ? 10 : 0))
@@ -296,20 +349,22 @@ struct MiSideDropLyricStageView: View {
 /// 星潮·银河（响度驱动 Canvas 粒子）
 struct StardriftGalaxyLyricStageView: View {
     let audio: AudioPlaybackCoordinator
+    let prefs: AppPreferences
 
     var body: some View {
         let idx = audio.activeLyricIndex
         let text = audio.currentLyrics.lines.indices.contains(idx) ? audio.currentLyrics.lines[idx].plainText : audio.currentTrack.title
+        let starCount = max(16, min(120, prefs.starParticleCount))
 
         ZStack {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { tl in
                 let t = tl.date.timeIntervalSinceReferenceDate
                 Canvas { ctx, size in
-                    for i in 0..<42 {
+                    for i in 0..<starCount {
                         let seed = Double(i) * 1.37
                         let x = ((sin(seed * 3.1) * 0.5 + 0.5) * size.width)
                         let yRaw = (cos(seed * 2.7) * 0.5 + 0.5) * size.height - t * (audio.isPlaying ? 18 : 3)
-                        let y = yRaw.truncatingRemainder(dividingBy: size.height)
+                        let y = yRaw.truncatingRemainder(dividingBy: max(1, size.height))
                         let finalY = y < 0 ? y + size.height : y
                         let radius = (1.2 + (seed.truncatingRemainder(dividingBy: 2.2))) * (1.0 + audio.currentEnergy * 0.8)
                         ctx.fill(
@@ -321,7 +376,7 @@ struct StardriftGalaxyLyricStageView: View {
             }
 
             Text(text)
-                .font(.system(size: 24, weight: .bold))
+                .font(.system(size: CGFloat(prefs.lyricFontSize), weight: .bold))
                 .foregroundStyle(.white)
                 .shadow(color: .white.opacity(0.45 + audio.currentEnergy * 0.4), radius: 14)
                 .multilineTextAlignment(.center)
@@ -333,6 +388,7 @@ struct StardriftGalaxyLyricStageView: View {
 /// 跳一跳（低频拍点弹性跳跃）
 struct BeatJumpLyricStageView: View {
     let audio: AudioPlaybackCoordinator
+    let prefs: AppPreferences
 
     var body: some View {
         let idx = audio.activeLyricIndex
@@ -343,7 +399,7 @@ struct BeatJumpLyricStageView: View {
             ForEach(Array(words.enumerated()), id: \.element.id) { wi, word in
                 let bouncing = audio.isPlaying && wi == activeWordIdx
                 Text(word.text)
-                    .font(.system(size: 25, weight: .heavy))
+                    .font(.system(size: CGFloat(prefs.lyricFontSize), weight: .heavy))
                     .foregroundStyle(bouncing ? .white : .white.opacity(0.68))
                     .offset(y: bouncing ? -14 : 0)
                     .animation(.spring(response: 0.25, dampingFraction: 0.5), value: bouncing)

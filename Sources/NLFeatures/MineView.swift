@@ -4,15 +4,21 @@ import UniformTypeIdentifiers
 struct MineView: View {
     @Environment(AudioPlaybackCoordinator.self) private var audio
     @Environment(SourceOrchestrator.self) private var sources
+    @Environment(DownloadManager.self) private var downloads
 
     @State private var segment = 0 // 0: 我的歌单, 1: 音乐平台账号歌单
     @State private var playlists: [Playlist] = []
     @State private var wallPreviewTracks: [Track] = DemoSeedTracks.all
+    @State private var favCount = 0
+    @State private var audCount = 0
+    @State private var localCount = 0
     @State private var selectedPlaylist: Playlist?
     @State private var coreListTitle: String?
     @State private var coreListTracks: [Track] = []
     @State private var showRecordWall = false
+    @State private var showDownloadsSheet = false
     @State private var showFolderPicker = false
+    @State private var showAudioFilesPicker = false
     @State private var showImportOnline = false
     @State private var showCreateAlert = false
     @State private var newPlaylistName = ""
@@ -26,6 +32,7 @@ struct MineView: View {
                 headerBar
                 recordWallBanner
                 coreQuickCards
+                downloadEntryBanner
                 playlistSection
             }
             .padding(.horizontal, 16)
@@ -35,6 +42,7 @@ struct MineView: View {
         .refreshable { await reload() }
         .task { await reload() }
         .sheet(isPresented: $showRecordWall) { RecordWallSheetView() }
+        .sheet(isPresented: $showDownloadsSheet) { DownloadTasksSheetView() }
         .sheet(item: $selectedPlaylist, onDismiss: { Task { await reload() } }) { pl in
             PlaylistDetailSheetView(playlist: pl)
         }
@@ -44,7 +52,7 @@ struct MineView: View {
         .sheet(isPresented: $showImportOnline) {
             NavigationStack {
                 Form {
-                    Section("网易云歌单链接 / 分享口令 / ID") {
+                    Section("网易云歌单链接 / lxmusic:// 协议 / ID") {
                         TextField("输入歌单链接、lxmusic:// 或纯数字 ID", text: $importLinkText)
                             .textInputAutocapitalization(.never)
                         Text("例如：19723756 或 lxmusic://songlist/play/wy/19723756")
@@ -93,7 +101,16 @@ struct MineView: View {
                 Task {
                     let found = await sources.scanLocalFolder(folderURL)
                     await reload()
-                    audio.showToast("本地扫描完成：新增 \(found.count) 首")
+                    audio.showToast("文件夹扫描完成：新增 \(found.count) 首")
+                }
+            }
+        }
+        .fileImporter(isPresented: $showAudioFilesPicker, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                Task {
+                    let found = await sources.importLocalFiles(urls)
+                    await reload()
+                    audio.showToast("单曲导入完成：新增 \(found.count) 首")
                 }
             }
         }
@@ -108,7 +125,7 @@ struct MineView: View {
         isImportingOnline = true
         defer { isImportingOnline = false }
 
-        guard let detail = await CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: plID, limit: 120),
+        guard let detail = await CloudCatalogSearchService.fetchPlaylistDetail(wyPlaylistID: plID, limit: 150),
               !detail.tracks.isEmpty else {
             importError = "歌单拉取失败或歌单为空，请检查网络或 ID 是否公开"
             return
@@ -155,13 +172,19 @@ struct MineView: View {
         HStack {
             Text("我的").font(.system(size: 32, weight: .bold))
             Spacer()
-            Button { showFolderPicker = true } label: {
+            Menu {
+                Button { showFolderPicker = true } label: {
+                    Label("扫描本地文件夹", systemImage: "folder.badge.plus")
+                }
+                Button { showAudioFilesPicker = true } label: {
+                    Label("选择本地音频文件 (多选)", systemImage: "music.note")
+                }
+            } label: {
                 Image(systemName: "tray.and.arrow.down")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 32, height: 32)
                     .nlLiquidGlass(in: Circle(), interactive: true)
             }
-            .buttonStyle(.plain)
 
             Button {
                 importError = nil
@@ -201,7 +224,7 @@ struct MineView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("我的唱片墙").font(.system(size: 16, weight: .bold)).foregroundStyle(.primary)
-                    Text("聆听珍藏 · 生成拼贴海报与壁纸").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("聆听珍藏 · 错落拼贴 / 方格 / 海报壁纸").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -214,25 +237,46 @@ struct MineView: View {
 
     private var coreQuickCards: some View {
         HStack(spacing: 10) {
-            quickCard(title: "我的收藏", sub: "点击查看", icon: "heart.fill", color: .red) {
+            quickCard(title: "我的收藏", sub: "\(favCount) 首", icon: "heart.fill", color: .red) {
                 Task {
                     coreListTracks = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.favoritesPlaylistID)
                     coreListTitle = "我的收藏"
                 }
             }
-            quickCard(title: "试听列表", sub: "最多 100 首", icon: "music.note", color: .indigo) {
+            quickCard(title: "试听列表", sub: "\(audCount)/100 首", icon: "music.note", color: .indigo) {
                 Task {
                     coreListTracks = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
                     coreListTitle = "试听列表"
                 }
             }
-            quickCard(title: "本地与NAS", sub: "扫描离线曲库", icon: "folder.fill", color: .green) {
+            quickCard(title: "本地与NAS", sub: "\(localCount) 首离线", icon: "folder.fill", color: .green) {
                 Task {
                     coreListTracks = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.localPlaylistID)
                     coreListTitle = "本地与 NAS 音乐"
                 }
             }
         }
+    }
+
+    private var downloadEntryBanner: some View {
+        Button { showDownloadsSheet = true } label: {
+            HStack(spacing: 12) {
+                NLSFBadge(systemName: "arrow.down.circle.fill", color: .blue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("离线下载与标签写入").font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
+                    let doneCount = downloads.tasks.filter { $0.status == .completed }.count
+                    Text("共 \(downloads.tasks.count) 个任务 · \(doneCount) 首可离线直接播放")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
+        }
+        .buttonStyle(.plain)
     }
 
     private func quickCard(title: String, sub: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
@@ -290,11 +334,15 @@ struct MineView: View {
     private func reload() async {
         playlists = await LibraryDatabase.shared.fetchPlaylists()
         let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.favoritesPlaylistID)
+        let aud = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
+        let loc = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.localPlaylistID)
+        favCount = favs.count
+        audCount = aud.count
+        localCount = loc.count
         if !favs.isEmpty {
             wallPreviewTracks = favs
-        } else {
-            let aud = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
-            if !aud.isEmpty { wallPreviewTracks = aud }
+        } else if !aud.isEmpty {
+            wallPreviewTracks = aud
         }
     }
 }

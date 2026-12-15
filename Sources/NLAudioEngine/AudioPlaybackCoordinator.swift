@@ -3,7 +3,10 @@ import Accelerate
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Network
 import Observation
+import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -28,6 +31,8 @@ final class AudioPlaybackCoordinator {
     var activeSourceNotice: String? = nil
     var playbackStatusToast: String? = nil
     var needsSourceImportPrompt: Bool = false
+    var dynamicCoverColor: Color? = nil
+    var isOnCellularNetwork: Bool = false
 
     // DSP Parameters
     var eqPresetName: String = "流行"
@@ -41,6 +46,7 @@ final class AudioPlaybackCoordinator {
     private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
     private let reverbNode = AVAudioUnitReverb()
     private let envNode = AVAudioEnvironmentNode()
+    private let pathMonitor = NWPathMonitor()
 
     private var remotePlayer: AVPlayer?
     private var currentAudioFile: AVAudioFile?
@@ -53,6 +59,9 @@ final class AudioPlaybackCoordinator {
     private var activeSessionID = UUID()
     private var itemEndObserver: NSObjectProtocol?
     private var itemFailObserver: NSObjectProtocol?
+    private var continuousBufferTicks = 0
+    private var preloadedKeyAttempted: String?
+    private var preloadedStreams: [String: ResolvedAudioStream] = [:]
 
     var currentTrack: Track {
         guard queue.indices.contains(currentIndex) else { return DemoSeedTracks.all[0] }
@@ -60,8 +69,9 @@ final class AudioPlaybackCoordinator {
     }
 
     var activeLyricIndex: Int {
+        let targetMs = Int(currentTime * 1000) + AppPreferences.shared.lyricOffsetMs
         var idx = 0
-        for (i, line) in currentLyrics.lines.enumerated() where Int(currentTime * 1000) >= line.startMs {
+        for (i, line) in currentLyrics.lines.enumerated() where targetMs >= line.startMs {
             idx = i
         }
         return idx
@@ -71,22 +81,61 @@ final class AudioPlaybackCoordinator {
         remotePlayer != nil
     }
 
+    var expectedNetworkQuality: AudioQuality {
+        isOnCellularNetwork ? AppPreferences.shared.cellularQuality : AppPreferences.shared.wifiQuality
+    }
+
+    private var playbackStateFileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("last_playback_state.json")
+    }
+
     private init() {
         setupAudioGraph()
         setupSessionAndNotifications()
         setupRemoteCommands()
+        setupNetworkMonitor()
         Task {
             await loadInitialQueue()
         }
     }
 
+    private func setupNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let cellular = path.usesInterfaceType(.cellular)
+            Task { @MainActor in
+                self?.isOnCellularNetwork = cellular
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "com.personal.nlmusic.netmon"))
+    }
+
     private func loadInitialQueue() async {
-        let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
-        if !favs.isEmpty {
-            queue = favs
+        if AppPreferences.shared.rememberPlaybackProgress,
+           let data = try? Data(contentsOf: playbackStateFileURL),
+           let saved = try? JSONDecoder().decode(PersistedPlaybackState.self, from: data),
+           !saved.queue.isEmpty {
+            queue = saved.queue
+            currentIndex = max(0, min(saved.queue.count - 1, saved.currentIndex))
+            currentTime = max(0, saved.currentTime)
+            duration = currentTrack.durationSeconds
+        } else {
+            let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
+            if !favs.isEmpty {
+                queue = favs
+            }
         }
         await refreshFavoriteFlag()
         await loadLyricsForCurrent()
+        await refreshDynamicCoverColor()
+    }
+
+    private func savePlaybackState() {
+        guard AppPreferences.shared.rememberPlaybackProgress, !queue.isEmpty else { return }
+        let state = PersistedPlaybackState(queue: Array(queue.prefix(80)), currentIndex: min(currentIndex, 79), currentTime: currentTime)
+        if let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: playbackStateFileURL, options: .atomic)
+        }
     }
 
     private func setupAudioGraph() {
@@ -208,10 +257,20 @@ final class AudioPlaybackCoordinator {
     }
 
     func switchQuality(_ quality: AudioQuality) {
-        AppPreferences.shared.wifiQuality = quality
+        if isOnCellularNetwork {
+            AppPreferences.shared.cellularQuality = quality
+        } else {
+            AppPreferences.shared.wifiQuality = quality
+        }
         activeQuality = quality
+        preloadedStreams.removeValue(forKey: currentTrack.songKey)
         showToast("正在切换音质：\(quality.shortBadge)...")
         startCurrentTrack(seekTo: currentTime)
+    }
+
+    func refreshLyrics() async {
+        await loadLyricsForCurrent()
+        showToast("已刷新当前曲目歌词")
     }
 
     func startCurrentTrack(seekTo initialSeek: Double = 0) {
@@ -222,33 +281,46 @@ final class AudioPlaybackCoordinator {
         currentTime = initialSeek
         seekOffsetSeconds = initialSeek
         duration = track.durationSeconds
-        activeQuality = AppPreferences.shared.wifiQuality
+        activeQuality = expectedNetworkQuality
         isPlaying = true
         isBuffering = false
+        continuousBufferTicks = 0
+        preloadedKeyAttempted = nil
         needsSourceImportPrompt = false
         isResolvingSource = true
         activeSourceNotice = "正在解析音源..."
         lastLyricIndex = -1
+        savePlaybackState()
 
         Task {
             await refreshFavoriteFlag()
+            await refreshDynamicCoverColor()
             await loadLyricsForCurrent()
             await LibraryDatabase.shared.addSong(track, to: LibraryDatabase.auditionPlaylistID)
             await LibraryDatabase.shared.recordListening(track: track, deltaMillis: 0, playIncrement: 1)
 
             let isCloudTrack = track.sourceID != "builtin_demo" && track.streamURL == nil && track.localBookmarkData == nil
             if isCloudTrack && !SourceOrchestrator.shared.hasActiveExternalLXSource {
-                guard activeSessionID == sessionID else { return }
-                isResolvingSource = false
-                isPlaying = false
-                needsSourceImportPrompt = true
-                activeSourceNotice = "未导入音源包 · 点此导入"
-                showToast("请先导入 lx-userapi-v2 .json / .js 音源包即可免登录播放")
-                updateNowPlayingInfo()
-                return
+                if let offlineHit = await LibraryDatabase.shared.fetchDownloadedTrackPath(songKey: track.songKey) {
+                    RuntimeLog.shared.info("命中离线下载文件: \(offlineHit)")
+                } else {
+                    guard activeSessionID == sessionID else { return }
+                    isResolvingSource = false
+                    isPlaying = false
+                    needsSourceImportPrompt = true
+                    activeSourceNotice = "未导入音源包 · 点此导入"
+                    showToast("请先导入 lx-userapi-v2 .json / .js 音源包即可免登录播放")
+                    updateNowPlayingInfo()
+                    return
+                }
             }
 
-            let resolved = await SourceOrchestrator.shared.resolvePlayableStream(for: track, expectedQuality: AppPreferences.shared.wifiQuality)
+            let resolved: ResolvedAudioStream?
+            if let cached = preloadedStreams.removeValue(forKey: track.songKey), cached.quality == expectedNetworkQuality {
+                resolved = cached
+            } else {
+                resolved = await SourceOrchestrator.shared.resolvePlayableStream(for: track, expectedQuality: expectedNetworkQuality)
+            }
             guard activeSessionID == sessionID else { return }
             isResolvingSource = false
 
@@ -273,6 +345,37 @@ final class AudioPlaybackCoordinator {
             syncLiveActivity()
         }
         startTicker()
+    }
+
+    private func refreshDynamicCoverColor() async {
+        guard let raw = currentTrack.coverURL, let url = URL(string: raw), !raw.isEmpty else {
+            dynamicCoverColor = Color(hex: currentTrack.paletteHex.last ?? "#E06D7D")
+            return
+        }
+        if let (data, _) = try? await URLSession.shared.data(from: url),
+           let uiImg = UIImage(data: data),
+           let avg = Color.dominantColor(from: uiImg) {
+            dynamicCoverColor = avg
+        }
+    }
+
+    private func preloadNextIfNeeded() {
+        guard AppPreferences.shared.preloadNextTrack,
+              queue.count > 1,
+              duration > 30,
+              (duration - currentTime) <= 25 else { return }
+        let nextIdx = (currentIndex + 1) % queue.count
+        let nextTrack = queue[nextIdx]
+        guard preloadedKeyAttempted != nextTrack.songKey,
+              preloadedStreams[nextTrack.songKey] == nil else { return }
+        preloadedKeyAttempted = nextTrack.songKey
+        let targetQ = expectedNetworkQuality
+        Task {
+            if let stream = await SourceOrchestrator.shared.resolvePlayableStream(for: nextTrack, expectedQuality: targetQ) {
+                preloadedStreams[nextTrack.songKey] = stream
+                RuntimeLog.shared.info("已预加载下一首直链: \(nextTrack.title)")
+            }
+        }
     }
 
     private func startLocalFileEngine(url: URL, initialSeek: Double = 0) {
@@ -392,9 +495,11 @@ final class AudioPlaybackCoordinator {
     func pause() {
         isPlaying = false
         isBuffering = false
+        continuousBufferTicks = 0
         playerNode.pause()
         remotePlayer?.pause()
         tickerTask?.cancel()
+        savePlaybackState()
         updateNowPlayingInfo()
         syncLiveActivity()
     }
@@ -560,7 +665,20 @@ final class AudioPlaybackCoordinator {
                         showToast("播放失败：\(msg)")
                         break
                     }
-                    isBuffering = (remotePlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                    let waiting = (remotePlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                    isBuffering = waiting
+                    if waiting {
+                        continuousBufferTicks += 1
+                        if AppPreferences.shared.autoRecoverStall25s && continuousBufferTicks >= 250 {
+                            continuousBufferTicks = 0
+                            RuntimeLog.shared.audio("缓冲超过 25s，触发自动重解析续播")
+                            showToast("缓冲超过 25 秒，正在重新解析音源...")
+                            startCurrentTrack(seekTo: currentTime)
+                            break
+                        }
+                    } else {
+                        continuousBufferTicks = 0
+                    }
                     let t = remotePlayer.currentTime().seconds
                     if t.isFinite && t >= 0 { currentTime = t }
                 } else if currentAudioFile == nil && currentTrack.sourceID == "builtin_demo" {
@@ -584,12 +702,18 @@ final class AudioPlaybackCoordinator {
                     let delta = accumulatedListenMs
                     accumulatedListenMs = 0
                     let t = currentTrack
+                    savePlaybackState()
                     Task { await LibraryDatabase.shared.recordListening(track: t, deltaMillis: delta, playIncrement: 0) }
                 }
+
+                preloadNextIfNeeded()
 
                 let activeIdx = activeLyricIndex
                 if activeIdx != lastLyricIndex {
                     lastLyricIndex = activeIdx
+                    if AppPreferences.shared.bluetoothFullLyrics {
+                        updateNowPlayingInfo()
+                    }
                     syncLiveActivity()
                     PiPLyricsController.shared.renderLyricFrame(
                         main: currentLyrics.lines.indices.contains(activeIdx) ? currentLyrics.lines[activeIdx].plainText : currentTrack.title,
@@ -605,9 +729,13 @@ final class AudioPlaybackCoordinator {
     }
 
     private func updateNowPlayingInfo() {
+        let idx = activeLyricIndex
+        let lyricTitle: String? = (AppPreferences.shared.bluetoothFullLyrics && isPlaying && currentLyrics.lines.indices.contains(idx))
+            ? currentLyrics.lines[idx].plainText
+            : nil
         let info: [String: Any] = [
-            MPMediaItemPropertyTitle: currentTrack.title,
-            MPMediaItemPropertyArtist: currentTrack.artist,
+            MPMediaItemPropertyTitle: lyricTitle ?? currentTrack.title,
+            MPMediaItemPropertyArtist: lyricTitle != nil ? "\(currentTrack.title) - \(currentTrack.artist)" : currentTrack.artist,
             MPMediaItemPropertyAlbumTitle: currentTrack.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
