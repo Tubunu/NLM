@@ -314,6 +314,8 @@ struct LyricDocument: Codable, Sendable {
     var source: SourceKind
     var lines: [LyricLine]
     var hasWordTiming: Bool
+
+    static let empty = LyricDocument(source: .platform, lines: [], hasWordTiming: false)
 }
 
 struct SourcePlatformLatency: Identifiable, Codable, Hashable, Sendable {

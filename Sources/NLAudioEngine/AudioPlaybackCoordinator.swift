@@ -21,7 +21,7 @@ final class AudioPlaybackCoordinator {
     var playbackRate: Float = 1.0
     var loopMode: LoopMode = .list
     var activeQuality: AudioQuality = .lossless
-    var currentLyrics: LyricDocument = LyricDocument(lines: [], source: .none)
+    var currentLyrics: LyricDocument = .empty
     var isCurrentFavorite: Bool = false
     var currentEnergy: Double = 0.0
     var spectrumBands: [Double] = Array(repeating: 0.12, count: 24)
@@ -659,7 +659,7 @@ final class AudioPlaybackCoordinator {
 
     private func loadLyricsForCurrent() async {
         guard hasActiveTrack else {
-            currentLyrics = LyricDocument(lines: [], source: .none)
+            currentLyrics = .empty
             return
         }
         let track = currentTrack
