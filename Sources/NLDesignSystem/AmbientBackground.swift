@@ -48,6 +48,7 @@ struct AmbientMeshBackground: View {
                             .offset(x: 0, y: geo.size.height * 0.35)
                     }
                     .blur(radius: blurAmt)
+                    .drawingGroup()
                     .ignoresSafeArea()
                 }
             }
@@ -67,6 +68,7 @@ struct AmbientMeshBackground: View {
                 }
             }
         }
+        .allowsHitTesting(false)
         .animation(animated ? .easeInOut(duration: 0.9) : nil, value: paletteHex)
     }
 }

@@ -83,12 +83,14 @@ struct FullPlayerView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = prefs.keepScreenAwakeInPlayer
+            audio.beginVisualizerObservation()
         }
         .onChange(of: prefs.keepScreenAwakeInPlayer) { _, newVal in
             UIApplication.shared.isIdleTimerDisabled = newVal
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            audio.endVisualizerObservation()
         }
         .sheet(isPresented: $showEQ) { EqualizerSheetView() }
         .sheet(isPresented: $showQueue) { QueueSheetView() }
@@ -140,6 +142,7 @@ struct FullPlayerView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
+                .contentShape(Capsule())
                 .nlLiquidGlass(in: Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -185,6 +188,7 @@ struct FullPlayerView: View {
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
                             .background(visualMode == mode ? .white.opacity(0.22) : .clear, in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -218,6 +222,7 @@ struct FullPlayerView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
                 Spacer()

@@ -162,8 +162,30 @@ final class SourceOrchestrator {
     func importSourceFile(fileURL: URL) throws -> ImportedSourceSummary {
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: fileURL)
-        return try importSourceData(data, fallbackName: fileURL.lastPathComponent, originURL: nil)
+
+        var coordError: NSError?
+        var coordinatedData: Data?
+        var readError: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: fileURL, options: .withoutChanges, error: &coordError) { readURL in
+            do {
+                coordinatedData = try Data(contentsOf: readURL)
+            } catch {
+                readError = error
+            }
+        }
+
+        let finalData: Data
+        if let coordinatedData {
+            finalData = coordinatedData
+        } else if let direct = try? Data(contentsOf: fileURL) {
+            finalData = direct
+        } else if let err = readError ?? coordError {
+            throw err
+        } else {
+            throw NSError(domain: "NLSource", code: 5, userInfo: [NSLocalizedDescriptionKey: "无法读取所选文件，请确认文件已下载到本地或 iCloud 离线可用"])
+        }
+        return try importSourceData(finalData, fallbackName: fileURL.lastPathComponent, originURL: nil)
     }
 
     func importLocalScript(fileURL: URL) throws {
@@ -176,9 +198,14 @@ final class SourceOrchestrator {
             throw NSError(domain: "NLSource", code: 1, userInfo: [NSLocalizedDescriptionKey: "音源文件为空或超出 1 MiB 限制"])
         }
 
-        let trimmedText = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var normalizedText = String(data: data, encoding: .utf8) ?? ""
+        if normalizedText.hasPrefix("\u{FEFF}") {
+            normalizedText.removeFirst()
+        }
+        let trimmedText = normalizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanData = normalizedText.data(using: .utf8) ?? data
         if trimmedText.hasPrefix("{") || fallbackName.lowercased().hasSuffix(".json") {
-            let bundle = try JSONDecoder().decode(LXUserApiBundleV2.self, from: data)
+            let bundle = try JSONDecoder().decode(LXUserApiBundleV2.self, from: cleanData)
             let code = bundle.src
             guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NSError(domain: "NLSource", code: 4, userInfo: [NSLocalizedDescriptionKey: "JSON 音源包缺少可执行 src 脚本"])
@@ -507,10 +534,6 @@ final class SourceOrchestrator {
             }
             let cloudTracks = await CloudCatalogSearchService.search(query: trimmed, channels: targetChannels, limitPerChannel: 10)
             results.append(contentsOf: cloudTracks)
-        }
-
-        if results.isEmpty && trimmed.isEmpty {
-            results = DemoSeedTracks.all
         }
         return results
     }

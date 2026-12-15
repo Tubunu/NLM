@@ -2,9 +2,32 @@ import CoreImage
 import SwiftUI
 import UIKit
 
+@MainActor
+private final class CoverImageCache {
+    static let shared = CoverImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 180
+        cache.totalCostLimit = 48 * 1024 * 1024
+    }
+
+    func image(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func setImage(_ img: UIImage, forKey key: String) {
+        let bytes = Int(img.size.width * img.size.height * 4)
+        cache.setObject(img, forKey: key as NSString, cost: max(1, bytes))
+    }
+}
+
 struct AlbumArtworkView: View {
     let track: Track?
     let cornerRadius: CGFloat
+
+    @State private var loadedImage: UIImage?
+    @State private var loadedURLString: String?
 
     init(track: Track?, cornerRadius: CGFloat = 14) {
         self.track = track
@@ -12,24 +35,45 @@ struct AlbumArtworkView: View {
     }
 
     var body: some View {
+        let rawURL = track?.coverURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cached = !rawURL.isEmpty ? (loadedURLString == rawURL ? loadedImage : CoverImageCache.shared.image(forKey: rawURL)) : nil
+
         Group {
-            if let raw = track?.coverURL, let url = URL(string: raw), !raw.isEmpty {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        EditorialCoverPlaceholder(track: track)
-                    }
-                }
+            if let cached {
+                Image(uiImage: cached)
+                    .resizable()
+                    .scaledToFill()
             } else {
                 EditorialCoverPlaceholder(track: track)
+            }
+        }
+        .task(id: rawURL) {
+            guard !rawURL.isEmpty, let url = URL(string: rawURL) else {
+                loadedImage = nil
+                loadedURLString = nil
+                return
+            }
+            if let mem = CoverImageCache.shared.image(forKey: rawURL) {
+                loadedImage = mem
+                loadedURLString = rawURL
+                return
+            }
+            let decoded: UIImage? = await Task.detached(priority: .utility) {
+                guard let (data, _) = try? await URLSession.shared.data(from: url),
+                      let rawImg = UIImage(data: data) else { return nil }
+                return await rawImg.byPreparingThumbnail(ofSize: CGSize(width: 320, height: 320)) ?? rawImg
+            }.value
+            if !Task.isCancelled, let decoded {
+                CoverImageCache.shared.setImage(decoded, forKey: rawURL)
+                loadedImage = decoded
+                loadedURLString = rawURL
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                .allowsHitTesting(false)
         )
     }
 }
@@ -55,7 +99,6 @@ struct EditorialCoverPlaceholder: View {
                     .fill((colors.last ?? .cyan).opacity(0.62))
                     .frame(width: geo.size.width * 0.54, height: geo.size.width * 0.54)
                     .offset(x: geo.size.width * 0.28, y: -geo.size.height * 0.22)
-                    .blur(radius: 1)
 
                 Circle()
                     .fill((colors.first ?? .indigo).opacity(0.88))

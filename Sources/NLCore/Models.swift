@@ -198,6 +198,23 @@ struct Track: Identifiable, Codable, Hashable, Sendable {
     var songKey: String { "\(platform):\(id)" }
     var durationSeconds: Double { max(1, Double(durationMs) / 1000.0) }
 
+    static let idlePlaceholder = Track(
+        id: "nl_idle",
+        title: "暂无播放",
+        artist: "从首页或搜索选歌播放",
+        album: "",
+        durationMs: 0,
+        platform: "",
+        sourceID: "",
+        sourceLabel: "未选择曲目",
+        quality: .standard,
+        streamURL: nil,
+        coverURL: nil,
+        localBookmarkData: nil,
+        paletteHex: ["#1E3A5F", "#4B3B6B", "#8ECAE6"],
+        inlineLyrics: nil
+    )
+
     init(
         id: String,
         title: String,

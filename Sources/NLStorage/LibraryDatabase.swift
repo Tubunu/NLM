@@ -76,6 +76,7 @@ actor LibraryDatabase {
         );
         """
         execute(sql)
+        purgeLegacyDemoDataSync()
         seedDefaultsIfNeeded()
         RuntimeLog.shared.info("SQLite 数据库初始化完成")
     }
@@ -92,25 +93,34 @@ actor LibraryDatabase {
         }
     }
 
+    private func purgeLegacyDemoDataSync() {
+        execute("""
+        DELETE FROM songs WHERE song_key LIKE '%:demo_%' OR source_id = 'builtin_demo';
+        DELETE FROM playlists WHERE id IN ('pl_demo_hires', 'pl_demo_spatial');
+        DELETE FROM listening WHERE track_key LIKE '%:demo_%';
+        """)
+    }
+
     private func seedDefaultsIfNeeded() {
-        let count = queryScalarInt("SELECT COUNT(*) FROM playlists;")
-        guard count == 0 else { return }
+        let existingIDsSql = "SELECT id FROM playlists;"
+        var existingIDs = Set<String>()
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, existingIDsSql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let ptr = sqlite3_column_text(stmt, 0) {
+                    existingIDs.insert(String(cString: ptr))
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
 
         let defaults: [Playlist] = [
             Playlist(id: Self.favoritesPlaylistID, name: "我喜欢的音乐", platform: "LOCAL", coverURL: ""),
             Playlist(id: Self.auditionPlaylistID, name: "试听列表", platform: "LOCAL", coverURL: ""),
-            Playlist(id: "pl_demo_hires", name: "深夜 Hi-Res 试音碟", platform: "Navidrome", coverURL: ""),
-            Playlist(id: "pl_demo_spatial", name: "液态空间声场精选", platform: "LOCAL", coverURL: "")
+            Playlist(id: Self.localPlaylistID, name: "本地音乐", platform: "LOCAL", coverURL: "")
         ]
-        for pl in defaults { upsertPlaylistSync(pl) }
-
-        let sampleTracks = DemoSeedTracks.all
-        for (idx, t) in sampleTracks.enumerated() {
-            upsertSongSync(playlistID: "pl_demo_hires", ordinal: idx, track: t)
-            if idx < 2 {
-                upsertSongSync(playlistID: Self.favoritesPlaylistID, ordinal: idx, track: t)
-            }
-            upsertSongSync(playlistID: Self.auditionPlaylistID, ordinal: idx, track: t)
+        for pl in defaults where !existingIDs.contains(pl.id) {
+            upsertPlaylistSync(pl)
         }
     }
 
@@ -651,94 +661,4 @@ private extension String {
     init(cStr ptr: UnsafePointer<UInt8>) {
         self = String(cString: ptr)
     }
-}
-
-enum DemoSeedTracks {
-    static let all: [Track] = [
-        Track(
-            id: "demo_stardrift",
-            title: "星潮回响 · Stardrift",
-            artist: "林汐 Luna",
-            album: "液态纪元",
-            durationMs: 215_000,
-            platform: "LOCAL",
-            sourceID: "builtin_demo",
-            sourceLabel: "内置无损示范",
-            quality: .lossless,
-            streamURL: nil,
-            coverURL: nil,
-            localBookmarkData: nil,
-            paletteHex: ["#162447", "#3F2E56", "#8ECAE6"],
-            inlineLyrics: """
-            [00:00.00]当夜色落在玻璃的边缘
-            [00:05.00]女: 微光把频率折叠成星弦
-            [00:10.00]男: 每一次呼吸都在声场蔓延
-            [00:16.00]合: 听见宇宙的长音回旋
-            [00:23.00]穿过十二万赫兹温柔的瞬间
-            [00:38.00]把所有珍藏写进同一片晴天
-            """
-        ),
-        Track(
-            id: "demo_vinyl",
-            title: "黑胶雨夜 · Midnight Vinyl",
-            artist: "周予墨",
-            album: "旧唱片 1998",
-            durationMs: 198_000,
-            platform: "Navidrome",
-            sourceID: "builtin_demo",
-            sourceLabel: "内置无损示范",
-            quality: .master,
-            streamURL: nil,
-            coverURL: nil,
-            localBookmarkData: nil,
-            paletteHex: ["#231712", "#5C3A21", "#E09F5A"],
-            inlineLyrics: """
-            [00:00.00]唱针落在三十二转的梦
-            [00:06.00]沙沙底噪比霓虹更从容
-            [00:13.00]城市在窗外缓慢地失重
-            [00:20.00]只剩这首老歌还在跳动
-            """
-        ),
-        Track(
-            id: "demo_miside",
-            title: "重力糖果",
-            artist: "Airi & Kaito",
-            album: "像素坠落物语",
-            durationMs: 184_000,
-            platform: "LX",
-            sourceID: "builtin_demo",
-            sourceLabel: "内置无损示范",
-            quality: .high,
-            streamURL: nil,
-            coverURL: nil,
-            localBookmarkData: nil,
-            paletteHex: ["#2B2440", "#5F466E", "#E2A3B7"],
-            inlineLyrics: """
-            [00:00.00]倒数三秒 像素从云端坠落
-            [00:05.00]每个音节 都弹起快乐轮廓
-            [00:11.00]别怕节奏 把安静彻底打破
-            [00:17.00]一起跳进 彩色节拍的漩涡
-            """
-        ),
-        Track(
-            id: "demo_coast",
-            title: "晴空与蓝鲸",
-            artist: "陈屿",
-            album: "海岸线手记",
-            durationMs: 242_000,
-            platform: "WebDAV",
-            sourceID: "builtin_demo",
-            sourceLabel: "内置无损示范",
-            quality: .hires,
-            streamURL: nil,
-            coverURL: nil,
-            localBookmarkData: nil,
-            paletteHex: ["#0F2D3C", "#23596B", "#90C2D8"],
-            inlineLyrics: """
-            [00:00.00]海风翻阅未寄出的明信片
-            [00:07.00]蓝鲸跃出水平面的那一瞬间
-            [00:14.00]所有遗憾都融化成浅蓝色的盐
-            """
-        )
-    ]
 }

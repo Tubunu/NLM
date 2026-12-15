@@ -71,6 +71,7 @@ struct ListeningStatsSheetView: View {
                                     RoundedRectangle(cornerRadius: 3)
                                         .fill(lvl == 0 ? Color.secondary.opacity(0.16) : Color.accentColor.opacity(0.25 * Double(lvl)))
                                         .aspectRatio(1, contentMode: .fit)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -147,7 +148,9 @@ struct ListeningStatsSheetView: View {
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -191,7 +194,7 @@ struct RecordWallSheetView: View {
     @State private var layout: RecordWallLayout = .collage
     @State private var columnsCount = 3
     @State private var exportStatus: String?
-    @State private var wallTracks: [Track] = DemoSeedTracks.all
+    @State private var wallTracks: [Track] = []
     @State private var loadedCovers: [String: UIImage] = [:]
 
     var body: some View {
@@ -207,16 +210,27 @@ struct RecordWallSheetView: View {
                         Stepper("展示列数：\(columnsCount) 列", value: $columnsCount, in: 3...4)
                     }
 
-                    wallPosterView(asWallpaper: false)
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    if wallTracks.isEmpty {
+                        ContentUnavailableView(
+                            "暂无可展示唱片",
+                            systemImage: "opticaldisc",
+                            description: Text("播放或收藏几首歌曲后，即可生成错落拼贴 / 方格 / 海报壁纸。")
+                        )
+                        .padding(.vertical, 40)
+                    } else {
+                        wallPosterView(asWallpaper: false)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    }
 
                     HStack(spacing: 10) {
                         Button("保存海报到相册") { exportToPhotos(asWallpaper: false) }
                             .buttonStyle(.borderedProminent)
                             .frame(maxWidth: .infinity)
+                            .disabled(wallTracks.isEmpty)
                         Button("生成手机壁纸 (9:19.5)") { exportToPhotos(asWallpaper: true) }
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity)
+                            .disabled(wallTracks.isEmpty)
                     }
 
                     if let exportStatus {
@@ -232,9 +246,12 @@ struct RecordWallSheetView: View {
             .task {
                 let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.favoritesPlaylistID)
                 let aud = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
-                let merged = favs + aud
+                let loc = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.localPlaylistID)
+                let merged = favs + aud + loc
                 if !merged.isEmpty {
                     wallTracks = merged
+                } else {
+                    wallTracks = AudioPlaybackCoordinator.shared.queue
                 }
                 await preloadCovers()
             }

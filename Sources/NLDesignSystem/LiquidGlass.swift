@@ -44,6 +44,7 @@ struct NLLiquidGlassModifier<S: InsettableShape>: ViewModifier {
                         ),
                         lineWidth: 0.6
                     )
+                    .allowsHitTesting(false)
                 }
         } else {
             fallbackGlass(content: content)
@@ -70,6 +71,7 @@ struct NLLiquidGlassModifier<S: InsettableShape>: ViewModifier {
                     ),
                     lineWidth: 0.6
                 )
+                .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 * blurFactor : 0.10 * blurFactor), radius: 18 * blurFactor, x: 0, y: 10)
     }
@@ -104,12 +106,12 @@ struct NLInsetGroup<Content: View>: View {
         }
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(scheme == .dark ? Color(white: 0.11).opacity(0.70) : Color.white.opacity(0.78))
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .fill(scheme == .dark ? Color(white: 0.12).opacity(0.84) : Color.white.opacity(0.86))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0.65), lineWidth: 0.5)
+                .allowsHitTesting(false)
         )
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }

@@ -92,6 +92,8 @@ struct EqualizerSheetView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .onAppear { audio.beginVisualizerObservation() }
+            .onDisappear { audio.endVisualizerObservation() }
         }
     }
 }

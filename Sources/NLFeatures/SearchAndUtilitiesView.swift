@@ -12,7 +12,7 @@ struct GlobalSearchSheetView: View {
     @State private var searchScope = 0 // 0: 单曲, 1: 歌单
     @State private var query = ""
     @State private var selectedFilter = "ALL"
-    @State private var results: [Track] = DemoSeedTracks.all
+    @State private var results: [Track] = []
     @State private var playlistResults: [Playlist] = []
     @State private var selectedPlaylist: Playlist?
     @State private var isSearching = false
@@ -84,6 +84,7 @@ struct GlobalSearchSheetView: View {
                                                 .padding(.vertical, 6)
                                                 .background(Color.accentColor.opacity(0.14), in: Capsule())
                                                 .foregroundStyle(Color.accentColor)
+                                                .contentShape(Capsule())
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -114,6 +115,7 @@ struct GlobalSearchSheetView: View {
                                                 .padding(.horizontal, 12)
                                                 .padding(.vertical, 6)
                                                 .background(Color.secondary.opacity(0.14), in: Capsule())
+                                                .contentShape(Capsule())
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -139,6 +141,7 @@ struct GlobalSearchSheetView: View {
                                             .padding(.vertical, 6)
                                             .background(selectedFilter == chip.id ? Color.accentColor : Color.secondary.opacity(0.15), in: Capsule())
                                             .foregroundStyle(selectedFilter == chip.id ? .white : .primary)
+                                            .contentShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -159,7 +162,11 @@ struct GlobalSearchSheetView: View {
 
                 if searchScope == 0 {
                     if results.isEmpty && !isSearching {
-                        ContentUnavailableView("未找到匹配歌曲", systemImage: "magnifyingglass")
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            ContentUnavailableView("输入关键词全网搜歌", systemImage: "magnifyingglass", description: Text("支持 WY / KW / KG / TX 聚合检索与本地 NAS"))
+                        } else {
+                            ContentUnavailableView("未找到匹配歌曲", systemImage: "magnifyingglass")
+                        }
                     } else {
                         ForEach(results) { track in
                             Button {
@@ -189,7 +196,10 @@ struct GlobalSearchSheetView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 } else {
@@ -301,6 +311,7 @@ struct ShazamRecognitionSheetView: View {
                             .font(.system(size: 46))
                             .foregroundStyle(.blue)
                     }
+                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
 
@@ -349,9 +360,12 @@ struct ShazamRecognitionSheetView: View {
             .padding()
             .navigationTitle("听歌识曲 (ShazamKit)")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { recognizer.stopRecognition(); dismiss() } } }
-            .fileImporter(isPresented: $showAudioFilePicker, allowedContentTypes: [.audio]) { res in
-                if case .success(let url) = res {
+            .fileImporter(isPresented: $showAudioFilePicker, allowedContentTypes: [.audio, .item]) { res in
+                switch res {
+                case .success(let url):
                     Task { await recognizer.recognizeAudioFile(url: url) }
+                case .failure(let error):
+                    recognizer.statusText = "文件选择失败：\(error.localizedDescription)"
                 }
             }
         }
@@ -437,6 +451,8 @@ struct PlaylistDetailSheetView: View {
                                     }
                                     Spacer()
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
@@ -447,6 +463,8 @@ struct PlaylistDetailSheetView: View {
                                     Image(systemName: "opticaldisc")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -979,8 +997,9 @@ struct BackupRestoreSheetView: View {
             }
             .navigationTitle("备份管理")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
-            .fileImporter(isPresented: $showImportJSON, allowedContentTypes: [.json]) { res in
-                if case .success(let url) = res {
+            .fileImporter(isPresented: $showImportJSON, allowedContentTypes: [.json, .plainText, .data, .item]) { res in
+                switch res {
+                case .success(let url):
                     let accessed = url.startAccessingSecurityScopedResource()
                     Task {
                         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
@@ -991,6 +1010,8 @@ struct BackupRestoreSheetView: View {
                             statusMessage = "备份导入失败：\(error.localizedDescription)"
                         }
                     }
+                case .failure(let error):
+                    statusMessage = "备份文件选择失败：\(error.localizedDescription)"
                 }
             }
             .task {

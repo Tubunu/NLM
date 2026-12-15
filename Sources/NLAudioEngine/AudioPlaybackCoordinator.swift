@@ -13,16 +13,16 @@ import UIKit
 final class AudioPlaybackCoordinator {
     static let shared = AudioPlaybackCoordinator()
 
-    var queue: [Track] = DemoSeedTracks.all
+    var queue: [Track] = []
     var currentIndex: Int = 0
     var isPlaying: Bool = false
     var currentTime: Double = 0
-    var duration: Double = 215
+    var duration: Double = 0
     var playbackRate: Float = 1.0
     var loopMode: LoopMode = .list
     var activeQuality: AudioQuality = .lossless
-    var currentLyrics: LyricDocument = LyricsParser.parse(DemoSeedTracks.all[0].inlineLyrics ?? "")
-    var isCurrentFavorite: Bool = true
+    var currentLyrics: LyricDocument = LyricDocument(lines: [], source: .none)
+    var isCurrentFavorite: Bool = false
     var currentEnergy: Double = 0.0
     var spectrumBands: [Double] = Array(repeating: 0.12, count: 24)
     var sleepRemainingSeconds: Int? = nil
@@ -33,6 +33,9 @@ final class AudioPlaybackCoordinator {
     var needsSourceImportPrompt: Bool = false
     var dynamicCoverColor: Color? = nil
     var isOnCellularNetwork: Bool = false
+
+    private var visualizerObserversCount: Int = 0
+    private var isVisualizerVisible: Bool { visualizerObserversCount > 0 }
 
     // DSP Parameters
     var eqPresetName: String = "流行"
@@ -63,9 +66,21 @@ final class AudioPlaybackCoordinator {
     private var preloadedKeyAttempted: String?
     private var preloadedStreams: [String: ResolvedAudioStream] = [:]
 
+    var hasActiveTrack: Bool {
+        queue.indices.contains(currentIndex)
+    }
+
     var currentTrack: Track {
-        guard queue.indices.contains(currentIndex) else { return DemoSeedTracks.all[0] }
+        guard queue.indices.contains(currentIndex) else { return .idlePlaceholder }
         return queue[currentIndex]
+    }
+
+    func beginVisualizerObservation() {
+        visualizerObserversCount += 1
+    }
+
+    func endVisualizerObservation() {
+        visualizerObserversCount = max(0, visualizerObserversCount - 1)
     }
 
     var activeLyricIndex: Int {
@@ -111,20 +126,32 @@ final class AudioPlaybackCoordinator {
     }
 
     private func loadInitialQueue() async {
+        let isRealTrack: (Track) -> Bool = { track in
+            !track.id.hasPrefix("demo_") && track.sourceID != "builtin_demo"
+        }
+
         if AppPreferences.shared.rememberPlaybackProgress,
            let data = try? Data(contentsOf: playbackStateFileURL),
-           let saved = try? JSONDecoder().decode(PersistedPlaybackState.self, from: data),
-           !saved.queue.isEmpty {
-            queue = saved.queue
-            currentIndex = max(0, min(saved.queue.count - 1, saved.currentIndex))
-            currentTime = max(0, saved.currentTime)
-            duration = currentTrack.durationSeconds
-        } else {
-            let favs = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID)
-            if !favs.isEmpty {
-                queue = favs
+           let saved = try? JSONDecoder().decode(PersistedPlaybackState.self, from: data) {
+            let filtered = saved.queue.filter(isRealTrack)
+            if !filtered.isEmpty {
+                queue = filtered
+                currentIndex = max(0, min(filtered.count - 1, saved.currentIndex))
+                currentTime = max(0, saved.currentTime)
+                duration = currentTrack.durationSeconds
             }
         }
+
+        if queue.isEmpty {
+            let auds = await LibraryDatabase.shared.fetchSongs(playlistID: LibraryDatabase.auditionPlaylistID).filter(isRealTrack)
+            if !auds.isEmpty {
+                queue = auds
+                currentIndex = 0
+                duration = currentTrack.durationSeconds
+            }
+        }
+
+        guard hasActiveTrack else { return }
         await refreshFavoriteFlag()
         await loadLyricsForCurrent()
         await refreshDynamicCoverColor()
@@ -133,8 +160,11 @@ final class AudioPlaybackCoordinator {
     private func savePlaybackState() {
         guard AppPreferences.shared.rememberPlaybackProgress, !queue.isEmpty else { return }
         let state = PersistedPlaybackState(queue: Array(queue.prefix(80)), currentIndex: min(currentIndex, 79), currentTime: currentTime)
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: playbackStateFileURL, options: .atomic)
+        let targetURL = playbackStateFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(state) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
@@ -178,8 +208,9 @@ final class AudioPlaybackCoordinator {
             }
             let capturedBands = bands
             Task { @MainActor in
-                self?.currentEnergy = energy
-                self?.spectrumBands = capturedBands
+                guard let self, self.isVisualizerVisible else { return }
+                self.currentEnergy = energy
+                self.spectrumBands = capturedBands
             }
         }
     }
@@ -263,18 +294,27 @@ final class AudioPlaybackCoordinator {
             AppPreferences.shared.wifiQuality = quality
         }
         activeQuality = quality
+        guard hasActiveTrack else { return }
         preloadedStreams.removeValue(forKey: currentTrack.songKey)
         showToast("正在切换音质：\(quality.shortBadge)...")
         startCurrentTrack(seekTo: currentTime)
     }
 
     func refreshLyrics() async {
+        guard hasActiveTrack else { return }
         await loadLyricsForCurrent()
         showToast("已刷新当前曲目歌词")
     }
 
     func startCurrentTrack(seekTo initialSeek: Double = 0) {
         stopPlaybackEngines()
+        guard hasActiveTrack else {
+            isPlaying = false
+            isResolvingSource = false
+            isBuffering = false
+            showToast("暂无待播曲目，请先从首页或搜索选歌")
+            return
+        }
         let track = currentTrack
         let sessionID = UUID()
         activeSessionID = sessionID
@@ -299,7 +339,7 @@ final class AudioPlaybackCoordinator {
             await LibraryDatabase.shared.addSong(track, to: LibraryDatabase.auditionPlaylistID)
             await LibraryDatabase.shared.recordListening(track: track, deltaMillis: 0, playIncrement: 1)
 
-            let isCloudTrack = track.sourceID != "builtin_demo" && track.streamURL == nil && track.localBookmarkData == nil
+            let isCloudTrack = track.streamURL == nil && track.localBookmarkData == nil
             if isCloudTrack && !SourceOrchestrator.shared.hasActiveExternalLXSource {
                 if let offlineHit = await LibraryDatabase.shared.fetchDownloadedTrackPath(songKey: track.songKey) {
                     RuntimeLog.shared.info("命中离线下载文件: \(offlineHit)")
@@ -332,9 +372,6 @@ final class AudioPlaybackCoordinator {
                 } else {
                     startRemoteAVPlayer(url: resolved.url, headers: resolved.httpHeaders, initialSeek: initialSeek)
                 }
-            } else if track.sourceID == "builtin_demo" {
-                activeSourceNotice = track.sourceLabel
-                RuntimeLog.shared.audio("以演示时间轴模式播放: \(track.title)")
             } else {
                 isPlaying = false
                 activeSourceNotice = "暂无可用免登录直链"
@@ -472,11 +509,16 @@ final class AudioPlaybackCoordinator {
     }
 
     func togglePlayPause() {
+        guard hasActiveTrack else {
+            showToast("请先从首页或搜索选择一首歌曲")
+            return
+        }
         isPlaying ? pause() : play()
     }
 
     func play() {
-        if currentAudioFile == nil && remotePlayer == nil && currentTrack.sourceID != "builtin_demo" {
+        guard hasActiveTrack else { return }
+        if currentAudioFile == nil && remotePlayer == nil {
             startCurrentTrack(seekTo: currentTime)
             return
         }
@@ -593,6 +635,7 @@ final class AudioPlaybackCoordinator {
     }
 
     func toggleFavoriteCurrent() {
+        guard hasActiveTrack else { return }
         let track = currentTrack
         Task {
             if isCurrentFavorite {
@@ -607,10 +650,18 @@ final class AudioPlaybackCoordinator {
     }
 
     func refreshFavoriteFlag() async {
+        guard hasActiveTrack else {
+            isCurrentFavorite = false
+            return
+        }
         isCurrentFavorite = await LibraryDatabase.shared.isFavorite(songKey: currentTrack.songKey)
     }
 
     private func loadLyricsForCurrent() async {
+        guard hasActiveTrack else {
+            currentLyrics = LyricDocument(lines: [], source: .none)
+            return
+        }
         let track = currentTrack
         if let raw = track.inlineLyrics, !raw.isEmpty {
             currentLyrics = LyricsParser.parse(raw, source: .embedded)
@@ -649,8 +700,8 @@ final class AudioPlaybackCoordinator {
         tickerTask?.cancel()
         tickerTask = Task {
             while isPlaying && !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                if Task.isCancelled || !isPlaying { break }
+                try? await Task.sleep(for: .milliseconds(200))
+                if Task.isCancelled || !isPlaying || !hasActiveTrack { break }
 
                 if isResolvingSource {
                     continue
@@ -666,10 +717,12 @@ final class AudioPlaybackCoordinator {
                         break
                     }
                     let waiting = (remotePlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-                    isBuffering = waiting
+                    if isBuffering != waiting {
+                        isBuffering = waiting
+                    }
                     if waiting {
                         continuousBufferTicks += 1
-                        if AppPreferences.shared.autoRecoverStall25s && continuousBufferTicks >= 250 {
+                        if AppPreferences.shared.autoRecoverStall25s && continuousBufferTicks >= 125 {
                             continuousBufferTicks = 0
                             RuntimeLog.shared.audio("缓冲超过 25s，触发自动重解析续播")
                             showToast("缓冲超过 25 秒，正在重新解析音源...")
@@ -680,12 +733,12 @@ final class AudioPlaybackCoordinator {
                         continuousBufferTicks = 0
                     }
                     let t = remotePlayer.currentTime().seconds
-                    if t.isFinite && t >= 0 { currentTime = t }
-                } else if currentAudioFile == nil && currentTrack.sourceID == "builtin_demo" {
-                    currentTime += 0.1 * Double(playbackRate)
+                    if t.isFinite && t >= 0 && abs(t - currentTime) >= 0.05 {
+                        currentTime = t
+                    }
                 }
 
-                if currentAudioFile == nil && (remotePlayer != nil || currentTrack.sourceID == "builtin_demo") {
+                if currentAudioFile == nil && remotePlayer != nil && isVisualizerVisible {
                     let phase = Date().timeIntervalSinceReferenceDate
                     currentEnergy = 0.45 + 0.35 * sin(phase * 4.2)
                     spectrumBands = (0..<24).map { i in
@@ -697,7 +750,7 @@ final class AudioPlaybackCoordinator {
                     }
                 }
 
-                accumulatedListenMs += 100
+                accumulatedListenMs += 200
                 if accumulatedListenMs >= 5000 {
                     let delta = accumulatedListenMs
                     accumulatedListenMs = 0
@@ -729,6 +782,10 @@ final class AudioPlaybackCoordinator {
     }
 
     private func updateNowPlayingInfo() {
+        guard hasActiveTrack else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
         let idx = activeLyricIndex
         let lyricTitle: String? = (AppPreferences.shared.bluetoothFullLyrics && isPlaying && currentLyrics.lines.indices.contains(idx))
             ? currentLyrics.lines[idx].plainText
@@ -745,7 +802,8 @@ final class AudioPlaybackCoordinator {
     }
 
     private func syncLiveActivity() {
-        guard AppPreferences.shared.dynamicIslandLyricsEnabled,
+        guard hasActiveTrack,
+              AppPreferences.shared.dynamicIslandLyricsEnabled,
               ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
         let idx = activeLyricIndex

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct RootShellView: View {
     @Environment(AppPreferences.self) private var prefs
-    @Environment(AudioPlaybackCoordinator.self) private var audio
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     @State private var selectedTab: AppTab = .home
@@ -14,11 +13,7 @@ struct RootShellView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            AmbientMeshBackground(
-                paletteHex: audio.currentTrack.paletteHex,
-                showRings: false,
-                energy: audio.currentEnergy
-            )
+            RootAmbientBackgroundView()
 
             Group {
                 if hSizeClass == .regular {
@@ -42,32 +37,7 @@ struct RootShellView: View {
                 bottomFloatingDock
             }
 
-            if let toast = audio.playbackStatusToast {
-                VStack {
-                    Button {
-                        if audio.needsSourceImportPrompt {
-                            showSourceSettings = true
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: audio.needsSourceImportPrompt ? "puzzlepiece.extension" : "waveform")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(toast)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .lineLimit(2)
-                        }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .nlLiquidGlass(in: Capsule(), interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 52)
-                    Spacer()
-                }
-                .padding(.horizontal, 18)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            RootToastOverlayView(onOpenSources: { showSourceSettings = true })
 
             if prefs.showFPSHud {
                 VStack {
@@ -79,6 +49,7 @@ struct RootShellView: View {
                     }
                     Spacer()
                 }
+                .allowsHitTesting(false)
             }
         }
         .fullScreenCover(isPresented: $showFullPlayer) {
@@ -100,79 +71,43 @@ struct RootShellView: View {
         }
     }
 
-    @ViewBuilder
     private var tabContent: some View {
-        switch selectedTab {
-        case .home:
+        ZStack {
             HomeView(
                 onOpenShazam: { showShazamSheet = true },
                 onOpenMine: { selectedTab = .mine },
                 onOpenSources: { showSourceSettings = true }
             )
-        case .swipe:
-            SwipeFeedView(onOpenSources: { showSourceSettings = true })
-        case .mine:
+            .opacity(selectedTab == .home ? 1 : 0)
+            .allowsHitTesting(selectedTab == .home)
+            .accessibilityHidden(selectedTab != .home)
+            .zIndex(selectedTab == .home ? 1 : 0)
+
+            if selectedTab == .swipe {
+                SwipeFeedView(onOpenSources: { showSourceSettings = true })
+                    .zIndex(2)
+            }
+
             MineView()
-        case .settings:
+                .opacity(selectedTab == .mine ? 1 : 0)
+                .allowsHitTesting(selectedTab == .mine)
+                .accessibilityHidden(selectedTab != .mine)
+                .zIndex(selectedTab == .mine ? 1 : 0)
+
             SettingsView(onOpenSources: { showSourceSettings = true })
+                .opacity(selectedTab == .settings ? 1 : 0)
+                .allowsHitTesting(selectedTab == .settings)
+                .accessibilityHidden(selectedTab != .settings)
+                .zIndex(selectedTab == .settings ? 1 : 0)
         }
     }
 
     private var bottomFloatingDock: some View {
         VStack(spacing: 8) {
-            // Floating MiniPlayer
-            Button {
-                showFullPlayer = true
-            } label: {
-                HStack(spacing: 10) {
-                    AlbumArtworkView(track: audio.currentTrack, cornerRadius: 9)
-                        .frame(width: 38, height: 38)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(audio.currentTrack.title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        let idx = audio.activeLyricIndex
-                        let lyricLine = audio.currentLyrics.lines.indices.contains(idx)
-                            ? audio.currentLyrics.lines[idx].plainText
-                            : audio.currentTrack.artist
-                        Text("\(audio.currentTrack.artist) · \(lyricLine)")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if audio.isResolvingSource || audio.isBuffering {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
-
-                    Button {
-                        audio.togglePlayPause()
-                    } label: {
-                        Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 17))
-                            .foregroundStyle(.primary)
-                            .frame(width: 32, height: 32)
-                    }
-
-                    Button {
-                        audio.next()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.primary)
-                            .frame(width: 32, height: 32)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 54)
-                .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
-            }
-            .buttonStyle(.plain)
+            MiniPlayerDockView(
+                onOpenPlayer: { showFullPlayer = true },
+                onOpenSearch: { showSearchSheet = true }
+            )
 
             // Split Bottom Row: 4-Tab Pill + Separated Circular Search Orb
             HStack(spacing: 9) {
@@ -180,7 +115,7 @@ struct RootShellView: View {
                     ForEach(AppTab.allCases) { tab in
                         let isSelected = selectedTab == tab
                         Button {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                                 selectedTab = tab
                             }
                         } label: {
@@ -199,17 +134,27 @@ struct RootShellView: View {
                                 if isSelected {
                                     Capsule()
                                         .fill(.white.opacity(0.18))
-                                        .overlay(Capsule().strokeBorder(.white.opacity(0.36), lineWidth: 0.5))
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(.white.opacity(0.36), lineWidth: 0.5)
+                                                .allowsHitTesting(false)
+                                        )
                                         .matchedGeometryEffect(id: "TAB_LENS", in: tabNamespace)
                                 }
                             }
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(4)
                 .frame(height: 58)
-                .nlLiquidGlass(in: Capsule(), interactive: true)
+                .background {
+                    Color.black.opacity(0.001)
+                        .contentShape(Capsule())
+                        .onTapGesture {}
+                }
+                .nlLiquidGlass(in: Capsule(), interactive: false)
 
                 Button {
                     showSearchSheet = true
@@ -218,6 +163,7 @@ struct RootShellView: View {
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(.primary)
                         .frame(width: 58, height: 58)
+                        .contentShape(Circle())
                         .nlLiquidGlass(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.plain)
@@ -225,6 +171,149 @@ struct RootShellView: View {
             .nlGlassContainer(spacing: 9)
         }
         .padding(.horizontal, 14)
+        .padding(.top, 4)
         .padding(.bottom, 6)
+        .background {
+            // Absorb taps in gaps/margins around dock so nothing passes through to lists below
+            Color.black.opacity(0.001)
+                .ignoresSafeArea(edges: .bottom)
+                .contentShape(Rectangle())
+                .onTapGesture {}
+        }
+    }
+}
+
+private struct RootAmbientBackgroundView: View {
+    @Environment(AudioPlaybackCoordinator.self) private var audio
+
+    var body: some View {
+        AmbientMeshBackground(
+            paletteHex: audio.hasActiveTrack ? audio.currentTrack.paletteHex : Track.idlePlaceholder.paletteHex,
+            showRings: false,
+            energy: 0
+        )
+    }
+}
+
+private struct RootToastOverlayView: View {
+    @Environment(AudioPlaybackCoordinator.self) private var audio
+    let onOpenSources: () -> Void
+
+    var body: some View {
+        if let toast = audio.playbackStatusToast {
+            VStack {
+                Button {
+                    if audio.needsSourceImportPrompt {
+                        onOpenSources()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: audio.needsSourceImportPrompt ? "puzzlepiece.extension" : "waveform")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(toast)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(2)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .contentShape(Capsule())
+                    .nlLiquidGlass(in: Capsule(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 52)
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
+private struct MiniPlayerDockView: View {
+    @Environment(AudioPlaybackCoordinator.self) private var audio
+    let onOpenPlayer: () -> Void
+    let onOpenSearch: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AlbumArtworkView(track: audio.currentTrack, cornerRadius: 9)
+                .frame(width: 38, height: 38)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(audio.currentTrack.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if audio.hasActiveTrack {
+                    let idx = audio.activeLyricIndex
+                    let lyricLine = audio.currentLyrics.lines.indices.contains(idx)
+                        ? audio.currentLyrics.lines[idx].plainText
+                        : audio.currentTrack.artist
+                    Text("\(audio.currentTrack.artist) · \(lyricLine)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(audio.currentTrack.artist)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if audio.isResolvingSource || audio.isBuffering {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+
+            Button {
+                if audio.hasActiveTrack {
+                    audio.togglePlayPause()
+                } else {
+                    onOpenSearch()
+                }
+            } label: {
+                Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                if audio.hasActiveTrack {
+                    audio.next()
+                } else {
+                    onOpenSearch()
+                }
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 54)
+        .background {
+            Color.black.opacity(0.001)
+                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .onTapGesture {
+                    if audio.hasActiveTrack {
+                        onOpenPlayer()
+                    } else {
+                        onOpenSearch()
+                    }
+                }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false)
     }
 }

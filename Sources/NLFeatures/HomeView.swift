@@ -15,7 +15,7 @@ struct HomeView: View {
     @State private var dailyOffset = 0
     @State private var localPlaylists: [Playlist] = []
     @State private var hotPlaylists: [Playlist] = []
-    @State private var dailyPool: [Track] = DemoSeedTracks.all
+    @State private var dailyPool: [Track] = []
     @State private var isLoadingFeed = false
     @State private var selectedPlaylist: Playlist?
     @State private var showPlatformPicker = false
@@ -161,6 +161,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 11)
                 .frame(height: 32)
+                .contentShape(Capsule())
                 .nlLiquidGlass(in: Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -169,6 +170,7 @@ struct HomeView: View {
                 Image(systemName: "waveform.badge.magnifyingglass")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 32, height: 32)
+                    .contentShape(Circle())
                     .nlLiquidGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -179,6 +181,7 @@ struct HomeView: View {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 32, height: 32)
+                    .contentShape(Circle())
                     .nlLiquidGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -219,8 +222,10 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
         }
         .buttonStyle(.plain)
@@ -236,7 +241,7 @@ struct HomeView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                LazyHStack(spacing: 12) {
                     ForEach(displayPlaylists.prefix(8)) { pl in
                         Button {
                             selectedPlaylist = pl
@@ -247,15 +252,22 @@ struct HomeView: View {
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(pl.name).font(.system(size: 13, weight: .bold)).foregroundStyle(.white).lineLimit(1)
-                                    Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                                    Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11)).foregroundStyle(.white.opacity(0.84))
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.ultraThinMaterial)
+                                .background(
+                                    LinearGradient(colors: [.clear, .black.opacity(0.76)], startPoint: .top, endPoint: .bottom)
+                                )
                             }
                             .frame(width: 172, height: 172)
                             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
+                                    .allowsHitTesting(false)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -277,43 +289,72 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
                     .padding(.trailing, 8)
                 }
-                Button("播放全部") {
-                    if let first = visibleDailyTracks.first {
-                        audio.playTrack(first, in: dailyPool)
+                if !visibleDailyTracks.isEmpty {
+                    Button("播放全部") {
+                        if let first = visibleDailyTracks.first {
+                            audio.playTrack(first, in: dailyPool)
+                        }
                     }
+                    .font(.system(size: 13, weight: .semibold))
                 }
-                .font(.system(size: 13, weight: .semibold))
             }
 
             NLInsetGroup {
-                ForEach(visibleDailyTracks) { track in
-                    Button {
-                        audio.playTrack(track, in: dailyPool)
-                    } label: {
-                        HStack(spacing: 11) {
-                            AlbumArtworkView(track: track, cornerRadius: 10)
-                                .frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(audio.currentTrack.songKey == track.songKey ? Color.accentColor : .primary)
-                                    .lineLimit(1)
-                                Text("\(track.artist) · \(track.album.isEmpty ? track.sourceLabel : track.album)")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+                if visibleDailyTracks.isEmpty {
+                    HStack(spacing: 10) {
+                        if isLoadingFeed {
+                            ProgressView().controlSize(.small)
+                            Text("正在从云端曲库加载每日推荐...")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundStyle(.secondary)
+                            Text("暂无推荐曲目，下拉刷新或点击重新加载")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
                             Spacer()
-                            Text(track.quality.shortBadge)
-                                .font(.system(size: 9.5, weight: .bold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
+                            Button("加载") {
+                                Task { await loadHomeData(forceRefresh: true) }
+                            }
+                            .font(.system(size: 13, weight: .semibold))
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 16)
+                } else {
+                    ForEach(visibleDailyTracks) { track in
+                        Button {
+                            audio.playTrack(track, in: dailyPool)
+                        } label: {
+                            HStack(spacing: 11) {
+                                AlbumArtworkView(track: track, cornerRadius: 10)
+                                    .frame(width: 44, height: 44)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.title)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(audio.hasActiveTrack && audio.currentTrack.songKey == track.songKey ? Color.accentColor : .primary)
+                                        .lineLimit(1)
+                                    Text("\(track.artist) · \(track.album.isEmpty ? track.sourceLabel : track.album)")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Text(track.quality.shortBadge)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -323,7 +364,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("音乐排行榜 (\(CloudCatalogSearchService.builtinCharts.count))").font(.system(size: 18, weight: .bold))
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                LazyHStack(spacing: 12) {
                     ForEach(CloudCatalogSearchService.builtinCharts, id: \.id) { chart in
                         Button {
                             selectedPlaylist = Playlist(
@@ -348,7 +389,8 @@ struct HomeView: View {
                                 Text(chart.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary)
                                 Text(chart.desc).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .frame(width: 132)
+                            .frame(width: 132, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -381,6 +423,7 @@ struct HomeView: View {
                                 .padding(.vertical, 5)
                                 .background(selectedCategory == cat ? Color.accentColor : Color.secondary.opacity(0.14), in: Capsule())
                                 .foregroundStyle(selectedCategory == cat ? .white : .primary)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -400,8 +443,10 @@ struct HomeView: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -417,6 +462,8 @@ struct HomeView: View {
                                 Text(pl.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
                                 Text("\(pl.platform) · \(pl.trackCount) 首").font(.system(size: 11)).foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

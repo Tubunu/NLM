@@ -14,10 +14,15 @@ struct SwipeFeedView: View {
     @State private var showAddToPlaylist = false
     @State private var showSwipeAnimSettings = false
 
+    private var displayedTrack: Track {
+        if audio.hasActiveTrack { return audio.currentTrack }
+        return feedTracks.first ?? .idlePlaceholder
+    }
+
     var body: some View {
         ZStack {
             AmbientMeshBackground(
-                paletteHex: audio.currentTrack.paletteHex,
+                paletteHex: displayedTrack.paletteHex,
                 showRings: prefs.playerBackgroundStyle == .rings,
                 energy: audio.currentEnergy,
                 backgroundStyle: prefs.playerBackgroundStyle
@@ -36,6 +41,8 @@ struct SwipeFeedView: View {
 
             rightActionRail
         }
+        .onAppear { audio.beginVisualizerObservation() }
+        .onDisappear { audio.endVisualizerObservation() }
         .task {
             if feedTracks.isEmpty {
                 await loadFeed(for: feedMode, autoPlay: false)
@@ -49,9 +56,9 @@ struct SwipeFeedView: View {
                 }
         )
         .sheet(isPresented: $showEQ) { EqualizerSheetView() }
-        .sheet(isPresented: $showComments) { CommentsSheetView(track: audio.currentTrack) }
+        .sheet(isPresented: $showComments) { CommentsSheetView(track: displayedTrack) }
         .sheet(isPresented: $showSourceSwitch) { SourceSwitchResolverSheet() }
-        .sheet(isPresented: $showAddToPlaylist) { AddToPlaylistSheetView(track: audio.currentTrack) }
+        .sheet(isPresented: $showAddToPlaylist) { AddToPlaylistSheetView(track: displayedTrack) }
         .sheet(isPresented: $showSwipeAnimSettings) { SwipeAnimationSettingsSheet() }
     }
 
@@ -81,7 +88,7 @@ struct SwipeFeedView: View {
     }
 
     private func advanceSwipe(_ delta: Int) {
-        if !feedTracks.isEmpty && !feedTracks.contains(where: { $0.songKey == audio.currentTrack.songKey }) {
+        if !feedTracks.isEmpty && (!audio.hasActiveTrack || !feedTracks.contains(where: { $0.songKey == audio.currentTrack.songKey })) {
             audio.playTrack(feedTracks[0], in: feedTracks)
             return
         }
@@ -99,6 +106,8 @@ struct SwipeFeedView: View {
                         Text(mode.rawValue)
                             .font(.system(size: 13.5, weight: feedMode == mode ? .bold : .medium))
                             .foregroundStyle(feedMode == mode ? .primary : .secondary)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -110,6 +119,7 @@ struct SwipeFeedView: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 32, height: 32)
+                    .contentShape(Circle())
                     .nlLiquidGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -119,7 +129,7 @@ struct SwipeFeedView: View {
     private var centerHeader: some View {
         HStack(spacing: 12) {
             ZStack {
-                AlbumArtworkView(track: audio.currentTrack, cornerRadius: 16)
+                AlbumArtworkView(track: displayedTrack, cornerRadius: 16)
                     .frame(width: 82, height: 82)
                     .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
 
@@ -131,10 +141,10 @@ struct SwipeFeedView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(audio.currentTrack.title)
+                Text(displayedTrack.title)
                     .font(.system(size: 18, weight: .bold))
                     .lineLimit(1)
-                Text("\(audio.currentTrack.artist) · \(audio.activeQuality.shortBadge)")
+                Text("\(displayedTrack.artist) · \(audio.hasActiveTrack ? audio.activeQuality.shortBadge : displayedTrack.quality.shortBadge)")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -172,15 +182,23 @@ struct SwipeFeedView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
+                    .contentShape(Capsule())
                     .nlLiquidGlass(in: Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
 
-            Button { audio.togglePlayPause() } label: {
+            Button {
+                if !audio.hasActiveTrack, let first = feedTracks.first {
+                    audio.playTrack(first, in: feedTracks)
+                } else {
+                    audio.togglePlayPause()
+                }
+            } label: {
                 Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
+                    .contentShape(Capsule())
                     .nlLiquidGlass(in: Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -190,6 +208,7 @@ struct SwipeFeedView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
+                    .contentShape(Capsule())
                     .nlLiquidGlass(in: Capsule(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -230,6 +249,7 @@ struct SwipeFeedView: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

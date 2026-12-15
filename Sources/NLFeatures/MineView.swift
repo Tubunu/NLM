@@ -8,7 +8,7 @@ struct MineView: View {
 
     @State private var segment = 0 // 0: 我的歌单, 1: 音乐平台账号歌单
     @State private var playlists: [Playlist] = []
-    @State private var wallPreviewTracks: [Track] = DemoSeedTracks.all
+    @State private var wallPreviewTracks: [Track] = []
     @State private var favCount = 0
     @State private var audCount = 0
     @State private var localCount = 0
@@ -97,21 +97,27 @@ struct MineView: View {
             }
         }
         .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { result in
-            if case .success(let folderURL) = result {
+            switch result {
+            case .success(let folderURL):
                 Task {
                     let found = await sources.scanLocalFolder(folderURL)
                     await reload()
                     audio.showToast("文件夹扫描完成：新增 \(found.count) 首")
                 }
+            case .failure(let error):
+                audio.showToast("文件夹选择失败：\(error.localizedDescription)")
             }
         }
-        .fileImporter(isPresented: $showAudioFilesPicker, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
+        .fileImporter(isPresented: $showAudioFilesPicker, allowedContentTypes: [.audio, .item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
                 Task {
                     let found = await sources.importLocalFiles(urls)
                     await reload()
                     audio.showToast("单曲导入完成：新增 \(found.count) 首")
                 }
+            case .failure(let error):
+                audio.showToast("音频选择失败：\(error.localizedDescription)")
             }
         }
     }
@@ -193,6 +199,7 @@ struct MineView: View {
                 Image(systemName: "link")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 32, height: 32)
+                    .contentShape(Circle())
                     .nlLiquidGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -204,6 +211,7 @@ struct MineView: View {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 32, height: 32)
+                    .contentShape(Circle())
                     .nlLiquidGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
@@ -213,14 +221,25 @@ struct MineView: View {
     private var recordWallBanner: some View {
         Button { showRecordWall = true } label: {
             HStack(spacing: 14) {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
-                    ForEach(wallPreviewTracks.prefix(4)) { t in
-                        AlbumArtworkView(track: t, cornerRadius: 4)
-                            .aspectRatio(1, contentMode: .fit)
+                if wallPreviewTracks.isEmpty {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.secondary.opacity(0.14))
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
+                    .frame(width: 72, height: 72)
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 2), GridItem(.flexible(), spacing: 2)], spacing: 2) {
+                        ForEach(wallPreviewTracks.prefix(4)) { t in
+                            AlbumArtworkView(track: t, cornerRadius: 4)
+                                .aspectRatio(1, contentMode: .fit)
+                        }
+                    }
+                    .frame(width: 72, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .frame(width: 72, height: 72)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("我的唱片墙").font(.system(size: 16, weight: .bold)).foregroundStyle(.primary)
@@ -229,7 +248,9 @@ struct MineView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
         }
         .buttonStyle(.plain)
@@ -272,8 +293,10 @@ struct MineView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
         }
         .buttonStyle(.plain)
@@ -288,6 +311,7 @@ struct MineView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .nlLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
         }
         .buttonStyle(.plain)
@@ -321,8 +345,10 @@ struct MineView: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

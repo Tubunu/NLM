@@ -32,8 +32,11 @@ struct NLmusicApp: App {
                             guard ext == "json" || ext == "js" else { return }
                             do {
                                 let summary = try sources.importSourceFile(fileURL: url)
-                                urlImportAlert = "已从外部文件导入音源：\(summary.scriptName) (v\(summary.version))\n支持通道：\(summary.channels.joined(separator: " / "))"
+                                let chText = summary.channels.joined(separator: " / ")
+                                RuntimeLog.shared.info("onOpenURL 导入音源成功: \(summary.scriptName) (\(chText))")
+                                urlImportAlert = "已从外部文件导入音源：\(summary.scriptName) (v\(summary.version))\n支持通道：\(chText)"
                             } catch {
+                                RuntimeLog.shared.error("onOpenURL 导入音源失败: \(error.localizedDescription)")
                                 urlImportAlert = "外部音源导入失败：\(error.localizedDescription)"
                             }
                         }

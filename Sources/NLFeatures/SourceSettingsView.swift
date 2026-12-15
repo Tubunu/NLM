@@ -13,11 +13,25 @@ struct SourceSettingsView: View {
     @State private var alertMessage: String?
     @State private var pendingCompanionScriptID: String?
     @State private var pendingCompanionCount: Int = 0
+    @State private var importBanner: (isError: Bool, text: String)?
 
     var body: some View {
         @Bindable var bPrefs = prefs
         NavigationStack {
             Form {
+                if let importBanner {
+                    Section {
+                        HStack(spacing: 10) {
+                            Image(systemName: importBanner.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundStyle(importBanner.isError ? .red : .green)
+                            Text(importBanner.text)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(importBanner.isError ? .red : .primary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 Section("音源运行逻辑（5 级解析瀑布流）") {
                     Picker("运行模式", selection: $bPrefs.sourceRunMode) {
                         ForEach(SourceRunMode.allCases) { mode in
@@ -37,6 +51,8 @@ struct SourceSettingsView: View {
                     } label: {
                         Label("导入音源包 (.json / .js · 支持 lx-userapi-v2)", systemImage: "doc.badge.plus")
                             .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
 
                     Button {
@@ -44,6 +60,8 @@ struct SourceSettingsView: View {
                     } label: {
                         Label("粘贴 JSON / JS 内容导入", systemImage: "doc.on.clipboard")
                             .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
 
                     HStack {
@@ -160,20 +178,45 @@ struct SourceSettingsView: View {
             }
             .navigationTitle("音源设置与解析")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
-            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .javaScript, .plainText]) { res in
-                if case .success(let url) = res {
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.json, .javaScript, .plainText, .data, .item]
+            ) { res in
+                switch res {
+                case .success(let url):
+                    importBanner = (false, "正在读取：\(url.lastPathComponent)...")
                     do {
                         let summary = try sources.importSourceFile(fileURL: url)
                         let typeText = summary.isJSONBundle ? "JSON 音源包" : "JS 脚本"
-                        if summary.companionRemoteSourcesCount > 0,
-                           let matched = sources.externalLXScripts.first(where: { $0.name == summary.scriptName }) {
-                            pendingCompanionScriptID = matched.id
-                            pendingCompanionCount = summary.companionRemoteSourcesCount
-                        } else {
-                            alertMessage = "已导入 \(typeText)：\(summary.scriptName) (v\(summary.version))\n已激活通道：\(summary.channels.joined(separator: " / "))"
+                        let chText = summary.channels.joined(separator: " / ")
+                        importBanner = (false, "已导入 \(typeText)：\(summary.scriptName) (v\(summary.version)) · 通道：\(chText)")
+
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(450))
+                            if summary.companionRemoteSourcesCount > 0,
+                               let matched = sources.externalLXScripts.first(where: { $0.name == summary.scriptName }) {
+                                pendingCompanionScriptID = matched.id
+                                pendingCompanionCount = summary.companionRemoteSourcesCount
+                            } else {
+                                alertMessage = "已导入 \(typeText)：\(summary.scriptName) (v\(summary.version))\n已激活通道：\(chText)"
+                            }
                         }
                     } catch {
-                        alertMessage = error.localizedDescription
+                        let msg = "导入失败：\(error.localizedDescription)"
+                        importBanner = (true, msg)
+                        RuntimeLog.shared.error("音源文件导入失败: \(error.localizedDescription)")
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(450))
+                            alertMessage = msg
+                        }
+                    }
+                case .failure(let error):
+                    let msg = "文件选择器返回失败：\(error.localizedDescription)"
+                    importBanner = (true, msg)
+                    RuntimeLog.shared.error(msg)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        alertMessage = msg
                     }
                 }
             }
@@ -220,10 +263,22 @@ struct SourceSettingsView: View {
                                 guard let data = pastedRawText.data(using: .utf8) else { return }
                                 do {
                                     let summary = try sources.importSourceData(data, fallbackName: "粘贴导入音源")
+                                    let chText = summary.channels.joined(separator: " / ")
                                     pastedRawText = ""
                                     showPasteSheet = false
-                                    alertMessage = "已导入：\(summary.scriptName)\n已激活通道：\(summary.channels.joined(separator: " / "))"
+                                    importBanner = (false, "已粘贴导入：\(summary.scriptName) · 通道：\(chText)")
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .milliseconds(400))
+                                        if summary.companionRemoteSourcesCount > 0,
+                                           let matched = sources.externalLXScripts.first(where: { $0.name == summary.scriptName }) {
+                                            pendingCompanionScriptID = matched.id
+                                            pendingCompanionCount = summary.companionRemoteSourcesCount
+                                        } else {
+                                            alertMessage = "已导入：\(summary.scriptName)\n已激活通道：\(chText)"
+                                        }
+                                    }
                                 } catch {
+                                    importBanner = (true, error.localizedDescription)
                                     alertMessage = error.localizedDescription
                                 }
                             }
@@ -252,7 +307,7 @@ struct SourceSwitchResolverSheet: View {
             List {
                 Section("实时音源解析追踪 · \(audio.currentTrack.title)") {
                     if sources.lastAttempts.isEmpty {
-                        Text("当前正在播放默认内置示范曲目或尚未触发网络解析")
+                        Text("尚未触发网络音源解析，点击下方“重新解析并测速”查看结果")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
