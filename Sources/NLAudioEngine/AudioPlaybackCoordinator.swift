@@ -1,5 +1,5 @@
 import Accelerate
-import ActivityKit
+@preconcurrency import ActivityKit
 import AVFoundation
 import Foundation
 import MediaPlayer
@@ -44,7 +44,6 @@ final class AudioPlaybackCoordinator {
     private var seekOffsetSeconds: Double = 0
     private var tickerTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
-    private var liveActivity: Activity<NLMusicActivityAttributes>?
     private var accumulatedListenMs: Int64 = 0
     private var lastLyricIndex: Int = -1
     private var activeSessionID = UUID()
@@ -512,13 +511,19 @@ final class AudioPlaybackCoordinator {
             endTime: now.addingTimeInterval(max(0, duration - currentTime))
         )
 
+        let trackID = currentTrack.id
         Task {
-            if let liveActivity {
-                await liveActivity.update(.init(state: state, staleDate: nil))
-            } else {
-                let attrs = NLMusicActivityAttributes(trackID: currentTrack.id)
-                liveActivity = try? Activity.request(attributes: attrs, content: .init(state: state, staleDate: nil))
-            }
+            await Self.syncActivityAsync(trackID: trackID, state: state)
+        }
+    }
+
+    nonisolated private static func syncActivityAsync(trackID: String, state: NLMusicActivityAttributes.ContentState) async {
+        let content = ActivityContent(state: state, staleDate: nil)
+        if let existing = Activity<NLMusicActivityAttributes>.activities.first {
+            await existing.update(content)
+        } else {
+            let attrs = NLMusicActivityAttributes(trackID: trackID)
+            _ = try? Activity.request(attributes: attrs, content: content)
         }
     }
 }
