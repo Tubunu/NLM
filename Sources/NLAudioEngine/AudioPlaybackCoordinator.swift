@@ -444,7 +444,11 @@ final class AudioPlaybackCoordinator {
                     let phase = Date().timeIntervalSinceReferenceDate
                     currentEnergy = 0.45 + 0.35 * sin(phase * 4.2)
                     spectrumBands = (0..<24).map { i in
-                        max(0.08, min(1.0, 0.35 + Double(eqGains[min(9, i / 2)]) * 0.04 + 0.32 * sin(phase * 5.0 + Double(i) * 0.45)))
+                        let bandIdx = min(9, i / 2)
+                        let gainTerm = Double(eqGains[bandIdx]) * 0.04
+                        let waveTerm = 0.32 * sin(phase * 5.0 + Double(i) * 0.45)
+                        let val = 0.35 + gainTerm + waveTerm
+                        return max(0.08, min(1.0, val))
                     }
                 }
 

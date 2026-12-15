@@ -23,7 +23,7 @@ struct NLmusicApp: App {
                         .environment(audio)
                         .environment(sources)
                         .environment(downloads)
-                        .preferredColorScheme(NLThemePalette.colorScheme(prefs.themeMode))
+                        .preferredColorScheme(NLThemePalette.colorScheme(for: prefs.themeMode))
                         .tint(NLThemePalette.accentColor(for: prefs.accentPreset, dynamicCoverColor: nil))
                         .onOpenURL { url in
                             guard url.isFileURL else { return }
