@@ -108,7 +108,7 @@ struct MineView: View {
                 audio.showToast("文件夹选择失败：\(error.localizedDescription)")
             }
         }
-        .fileImporter(isPresented: $showAudioFilesPicker, allowedContentTypes: [.audio, .item], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $showAudioFilesPicker, allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
                 Task {

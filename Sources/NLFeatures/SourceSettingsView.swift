@@ -178,12 +178,10 @@ struct SourceSettingsView: View {
             }
             .navigationTitle("音源设置与解析")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.json, .javaScript, .plainText, .data, .item]
-            ) { res in
-                switch res {
-                case .success(let url):
+            .sheet(isPresented: $showFileImporter) {
+                NLDocumentFilePicker(contentTypes: [.json, .javaScript, .sourceCode, .plainText, .data]) { urls in
+                    showFileImporter = false
+                    guard let url = urls.first else { return }
                     importBanner = (false, "正在读取：\(url.lastPathComponent)...")
                     do {
                         let summary = try sources.importSourceFile(fileURL: url)
@@ -210,15 +208,10 @@ struct SourceSettingsView: View {
                             alertMessage = msg
                         }
                     }
-                case .failure(let error):
-                    let msg = "文件选择器返回失败：\(error.localizedDescription)"
-                    importBanner = (true, msg)
-                    RuntimeLog.shared.error(msg)
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(450))
-                        alertMessage = msg
-                    }
+                } onCancel: {
+                    showFileImporter = false
                 }
+                .ignoresSafeArea()
             }
             .confirmationDialog(
                 "检测到 JSON 附带 \(pendingCompanionCount) 个在线备用音源",

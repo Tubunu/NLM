@@ -360,13 +360,16 @@ struct ShazamRecognitionSheetView: View {
             .padding()
             .navigationTitle("听歌识曲 (ShazamKit)")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { recognizer.stopRecognition(); dismiss() } } }
-            .fileImporter(isPresented: $showAudioFilePicker, allowedContentTypes: [.audio, .item]) { res in
-                switch res {
-                case .success(let url):
-                    Task { await recognizer.recognizeAudioFile(url: url) }
-                case .failure(let error):
-                    recognizer.statusText = "文件选择失败：\(error.localizedDescription)"
+            .sheet(isPresented: $showAudioFilePicker) {
+                NLDocumentFilePicker(contentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff]) { urls in
+                    showAudioFilePicker = false
+                    if let url = urls.first {
+                        Task { await recognizer.recognizeAudioFile(url: url) }
+                    }
+                } onCancel: {
+                    showAudioFilePicker = false
                 }
+                .ignoresSafeArea()
             }
         }
     }
@@ -997,9 +1000,10 @@ struct BackupRestoreSheetView: View {
             }
             .navigationTitle("备份管理")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
-            .fileImporter(isPresented: $showImportJSON, allowedContentTypes: [.json, .plainText, .data, .item]) { res in
-                switch res {
-                case .success(let url):
+            .sheet(isPresented: $showImportJSON) {
+                NLDocumentFilePicker(contentTypes: [.json, .plainText, .data]) { urls in
+                    showImportJSON = false
+                    guard let url = urls.first else { return }
                     let accessed = url.startAccessingSecurityScopedResource()
                     Task {
                         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
@@ -1010,9 +1014,10 @@ struct BackupRestoreSheetView: View {
                             statusMessage = "备份导入失败：\(error.localizedDescription)"
                         }
                     }
-                case .failure(let error):
-                    statusMessage = "备份文件选择失败：\(error.localizedDescription)"
+                } onCancel: {
+                    showImportJSON = false
                 }
+                .ignoresSafeArea()
             }
             .task {
                 files = await BackupCoordinator.shared.listBackupFiles()

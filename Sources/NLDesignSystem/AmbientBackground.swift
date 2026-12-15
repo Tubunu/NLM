@@ -23,34 +23,45 @@ struct AmbientMeshBackground: View {
                 GeometryReader { geo in
                     let isAurora = (backgroundStyle == .aurora)
                     let isWave = (backgroundStyle == .wave)
-                    let blurAmt: CGFloat = backgroundStyle == .blur ? 88 : (isAurora ? 56 : 68)
+                    let isBlur = (backgroundStyle == .blur)
+                    let maxDim = max(geo.size.width, geo.size.height)
+                    let shift = (isWave && animated) ? energy * 0.08 : 0.0
+                    let radiusPrimary = maxDim * (isBlur ? 0.85 : 0.72)
 
                     ZStack {
-                        Circle()
-                            .fill(c1.opacity(scheme == .dark ? (isAurora ? 0.65 : 0.55) : 0.25))
-                            .frame(width: geo.size.width * 0.9, height: geo.size.width * 0.9)
-                            .offset(
-                                x: -geo.size.width * (isWave && animated ? (0.22 - energy * 0.08) : 0.22),
-                                y: -geo.size.height * 0.25
-                            )
+                        RadialGradient(
+                            colors: [
+                                c1.opacity(scheme == .dark ? (isAurora ? 0.58 : 0.48) : 0.24),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.16 + shift, y: 0.14),
+                            startRadius: 0,
+                            endRadius: radiusPrimary
+                        )
 
-                        Circle()
-                            .fill((isAurora ? Color.cyan : c2).opacity(scheme == .dark ? 0.50 : 0.22))
-                            .frame(width: geo.size.width * 0.85, height: geo.size.width * 0.85)
-                            .offset(
-                                x: geo.size.width * (isWave && animated ? (0.28 - energy * 0.08) : 0.28),
-                                y: geo.size.height * 0.16
-                            )
+                        RadialGradient(
+                            colors: [
+                                (isAurora ? Color.cyan : c2).opacity(scheme == .dark ? 0.44 : 0.18),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.86 - shift, y: 0.46),
+                            startRadius: 0,
+                            endRadius: maxDim * 0.68
+                        )
 
-                        Circle()
-                            .fill((isAurora ? Color.purple : c3).opacity(scheme == .dark ? 0.38 : 0.18))
-                            .frame(width: geo.size.width * 0.75, height: geo.size.width * 0.75)
-                            .offset(x: 0, y: geo.size.height * 0.35)
+                        RadialGradient(
+                            colors: [
+                                (isAurora ? Color.purple : c3).opacity(scheme == .dark ? 0.34 : 0.16),
+                                .clear
+                            ],
+                            center: UnitPoint(x: 0.44, y: 0.86),
+                            startRadius: 0,
+                            endRadius: maxDim * 0.64
+                        )
                     }
-                    .blur(radius: blurAmt)
-                    .drawingGroup()
-                    .ignoresSafeArea()
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
+                .ignoresSafeArea()
             }
 
             if (showRings || backgroundStyle == .rings) && animated {
