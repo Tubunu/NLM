@@ -113,6 +113,8 @@ final class DownloadManager {
         headers: [String: String]
     ) {
         guard let session else { return }
+        let namingTemplate = AppPreferences.shared.downloadNamingTemplate
+        let shouldWriteLyrics = AppPreferences.shared.embedLyricsOnDownload
         var req = URLRequest(url: url, timeoutInterval: 30)
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
 
@@ -144,7 +146,7 @@ final class DownloadManager {
                 let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
                 let bytes = (attrs?[.size] as? Int64) ?? 0
                 let baseName = Self.formatFilename(
-                    template: "{name} - {singer}",
+                    template: namingTemplate,
                     track: track,
                     quality: quality
                 )
@@ -153,7 +155,7 @@ final class DownloadManager {
                 try? FileManager.default.removeItem(at: destURL)
                 try FileManager.default.moveItem(at: tempURL, to: destURL)
 
-                if let lyrics, !lyrics.isEmpty {
+                if shouldWriteLyrics, let lyrics, !lyrics.isEmpty {
                     let lrcURL = destURL.deletingPathExtension().appendingPathExtension("lrc")
                     try? lyrics.write(to: lrcURL, atomically: true, encoding: .utf8)
                 }
@@ -196,7 +198,7 @@ final class DownloadManager {
         Task { await LibraryDatabase.shared.saveDownloadTask(updated) }
     }
 
-    static func formatFilename(template: String, track: Track, quality: AudioQuality) -> String {
+    nonisolated static func formatFilename(template: String, track: Track, quality: AudioQuality) -> String {
         let unsafe = CharacterSet(charactersIn: "/\\:*?\"<>|")
         let clean: (String) -> String = { $0.components(separatedBy: unsafe).joined(separator: "_") }
         return template

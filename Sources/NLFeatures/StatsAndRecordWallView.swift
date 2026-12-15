@@ -82,10 +82,11 @@ struct ListeningStatsSheetView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(.secondary)
                                 ForEach(selectedDaySongs.prefix(5)) { row in
+                                    let mins = max(1, Int(row.totalMillis / 60_000))
                                     HStack {
                                         Text(row.title).font(.caption).lineLimit(1)
                                         Spacer()
-                                        Text("\(row.plays) 次 · \(max(1, Int(row.totalMillis / 60_000))) 分钟")
+                                        Text("\(row.totalPlays) 次 · \(mins) 分钟")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
@@ -131,17 +132,18 @@ struct ListeningStatsSheetView: View {
                                         }
                                     }
                                 } label: {
+                                    let mins = max(1, Int(row.totalMillis / 60_000))
                                     HStack(spacing: 10) {
                                         Text("\(idx + 1)")
                                             .font(.caption.bold().monospacedDigit())
                                             .foregroundStyle(idx < 3 ? Color.accentColor : .secondary)
                                             .frame(width: 22)
                                         VStack(alignment: .leading, spacing: 1) {
-                                            Text(row.title).font(.subheadline.semibold()).foregroundStyle(.primary).lineLimit(1)
+                                            Text(row.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                             Text("\(row.artist) · \(row.platform)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                         Spacer()
-                                        Text("\(row.totalPlays) 次 · \(max(1, Int(row.totalMillis / 60_000)))m")
+                                        Text("\(row.totalPlays) 次 · \(mins)m")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                     }
