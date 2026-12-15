@@ -186,7 +186,18 @@ final class LXJavaScriptSandbox: @unchecked Sendable {
     }
 
     func resolveURL(source: String, musicInfo: [String: Any], quality: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { cont in
+        let payload: [String: Any] = [
+            "source": source,
+            "action": "musicUrl",
+            "info": ["musicInfo": musicInfo, "type": quality]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "LXSandbox", code: -5, userInfo: [NSLocalizedDescriptionKey: "请求编码失败"])
+        }
+        let escaped = json.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+
+        return try await withCheckedThrowingContinuation { cont in
             queue.async { [weak self] in
                 guard let self, let ctx = self.context else {
                     cont.resume(throwing: NSError(domain: "LXSandbox", code: -2, userInfo: [NSLocalizedDescriptionKey: "音源运行时未就绪"]))
@@ -200,19 +211,6 @@ final class LXJavaScriptSandbox: @unchecked Sendable {
                     timedOut.resume(throwing: NSError(domain: "LXSandbox", code: -6, userInfo: [NSLocalizedDescriptionKey: "音源脚本解析超时 (15s)"]))
                 }
 
-                let payload: [String: Any] = [
-                    "source": source,
-                    "action": "musicUrl",
-                    "info": ["musicInfo": musicInfo, "type": quality]
-                ]
-                guard let data = try? JSONSerialization.data(withJSONObject: payload),
-                      let json = String(data: data, encoding: .utf8) else {
-                    if let c = self.pendingResolveCallbacks.removeValue(forKey: callID) {
-                        c.resume(throwing: NSError(domain: "LXSandbox", code: -5, userInfo: [NSLocalizedDescriptionKey: "请求编码失败"]))
-                    }
-                    return
-                }
-                let escaped = json.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
                 ctx.evaluateScript("globalThis.__nlInvokeRequest('\(callID)', '\(escaped)');")
             }
         }

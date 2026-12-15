@@ -26,6 +26,8 @@ jobs:
 
       - name: Build unsigned release archive
         run: |
+          mkdir -p build
+          set -o pipefail
           xcodebuild archive \
             -project NLmusic.xcodeproj \
             -scheme NLmusic \
@@ -35,7 +37,24 @@ jobs:
             DEVELOPMENT_TEAM="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/xcodebuild.log
+
+      - name: Report xcodebuild errors
+        if: failure()
+        run: |
+          echo "=== XCODEBUILD DIAGNOSTICS ==="
+          grep -nE "(: error:|fatal error:|BUILD FAILED)" build/xcodebuild.log | head -n 30 | while IFS= read -r line; do
+            echo "::error::$line"
+          done || true
+          tail -n 60 build/xcodebuild.log || true
+
+      - name: Upload xcodebuild failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-failure-log
+          path: build/xcodebuild.log
+          retention-days: 7
 
       - name: Package unsigned IPA
         run: |

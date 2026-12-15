@@ -118,9 +118,10 @@ final class AudioPlaybackCoordinator {
                 let sample = abs(Double(channel[min(Int(count) - 1, b * step)]))
                 bands.append(min(1.0, sample * 3.8 + 0.08))
             }
+            let capturedBands = bands
             Task { @MainActor in
                 self?.currentEnergy = energy
-                self?.spectrumBands = bands
+                self?.spectrumBands = capturedBands
             }
         }
     }

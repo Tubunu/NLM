@@ -5,12 +5,16 @@ import SwiftUI
 
 @MainActor
 @Observable
-final class FPSMonitor {
+final class FPSMonitor: NSObject {
     var currentFPS: Double = 120.0
     var memoryMiB: Double = 46.0
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
     private var frameCount: Int = 0
+
+    override init() {
+        super.init()
+    }
 
     func start() {
         guard link == nil else { return }

@@ -18,8 +18,9 @@ final class LocalMusicProvider: MusicSourceProvider, @unchecked Sendable {
         guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey]) else {
             return []
         }
+        let fileURLs = (enumerator.allObjects as? [URL]) ?? []
 
-        for case let fileURL as URL in enumerator {
+        for fileURL in fileURLs {
             if scanned.count >= maxTracks { break }
             guard supportedExtensions.contains(fileURL.pathExtension.lowercased()) else { continue }
             let bookmark = try? fileURL.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)

@@ -130,15 +130,16 @@ struct RecordWallSheetView: View {
     }
 
     private func exportToPhotos() {
-        let renderer = ImageRenderer(content: wallPosterView.frame(width: 360))
-        renderer.scale = 3.0
-        guard let uiImage = renderer.uiImage else { return }
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+        Task { @MainActor in
+            let renderer = ImageRenderer(content: wallPosterView.frame(width: 360))
+            renderer.scale = 3.0
+            guard let uiImage = renderer.uiImage else { return }
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             if status == .authorized || status == .limited {
                 UIImageWriteToSavedPhotosAlbum(uiImage, nil, nil, nil)
-                Task { @MainActor in exportStatus = "已保存高清唱片墙海报到系统相册" }
+                exportStatus = "已保存高清唱片墙海报到系统相册"
             } else {
-                Task { @MainActor in exportStatus = "未授予相册写入权限，请在系统设置中开启" }
+                exportStatus = "未授予相册写入权限，请在系统设置中开启"
             }
         }
     }
