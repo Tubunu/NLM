@@ -1,0 +1,57 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Prefer macos-26 for Xcode 26 SDK (native iOS 26/27 .glassEffect); falls back cleanly to macos-15 if needed.
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode environment
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned release archive
+        run: |
+          xcodebuild archive \
+            -project NLmusic.xcodeproj \
+            -scheme NLmusic \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/NLmusic.xcarchive \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/NLmusic.xcarchive/Products/Applications/NLmusic.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: NLmusic.app not found inside xcarchive"
+            exit 1
+          fi
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build && zip -qry NLmusic-iOS-unsigned.ipa Payload
+          ls -lh NLmusic-iOS-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NLmusic-iOS-unsigned-ipa
+          path: build/NLmusic-iOS-unsigned.ipa
+          retention-days: 30

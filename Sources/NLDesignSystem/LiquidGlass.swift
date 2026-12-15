@@ -1,0 +1,128 @@
+import SwiftUI
+
+enum NLThemePalette {
+    static func accentColor(for preset: AccentPreset, dynamicCoverColor: Color?) -> Color {
+        switch preset {
+        case .appleRed: return Color(red: 0.98, green: 0.18, blue: 0.28)
+        case .amber: return Color(red: 0.90, green: 0.66, blue: 0.24)
+        case .lilac: return Color(red: 0.61, green: 0.54, blue: 0.98)
+        case .sky: return Color(red: 0.22, green: 0.74, blue: 0.97)
+        case .emerald: return Color(red: 0.20, green: 0.83, blue: 0.60)
+        case .coverDynamic: return dynamicCoverColor ?? Color(red: 0.98, green: 0.18, blue: 0.28)
+        }
+    }
+
+    static func colorScheme(for mode: ThemeMode) -> ColorScheme? {
+        switch mode {
+        case .system: return nil
+        case .dark: return .dark
+        case .light: return .light
+        }
+    }
+}
+
+struct NLLiquidGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let interactive: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.42 : 0.85),
+                                Color.cyan.opacity(colorScheme == .dark ? 0.14 : 0.10),
+                                Color.white.opacity(0.08)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.6
+                    )
+                }
+        } else {
+            fallbackGlass(content: content)
+        }
+        #else
+        fallbackGlass(content: content)
+        #endif
+    }
+
+    private func fallbackGlass(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.34 : 0.85),
+                            Color.blue.opacity(0.10),
+                            Color.white.opacity(0.06)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.6
+                )
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.10), radius: 18, x: 0, y: 10)
+    }
+}
+
+extension View {
+    func nlLiquidGlass<S: InsettableShape>(in shape: S = RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: Bool = false) -> some View {
+        modifier(NLLiquidGlassModifier(shape: shape, interactive: interactive))
+    }
+
+    @ViewBuilder
+    func nlGlassContainer(spacing: CGFloat = 10) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { self }
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+struct NLInsetGroup<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(scheme == .dark ? Color(white: 0.11).opacity(0.70) : Color.white.opacity(0.78))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0.65), lineWidth: 0.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+struct NLSFBadge: View {
+    let systemName: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(color, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+    }
+}

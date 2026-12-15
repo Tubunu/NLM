@@ -1,0 +1,231 @@
+import SwiftUI
+
+struct FullPlayerView: View {
+    @Environment(AudioPlaybackCoordinator.self) private var audio
+    @Environment(AppPreferences.self) private var prefs
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var visualMode: LyricVisualMode = .cover
+    @State private var showEQ = false
+    @State private var showQueue = false
+    @State private var showComments = false
+    @State private var showSleep = false
+    @State private var showSourceSwitch = false
+    @State private var showQualityPicker = false
+    @State private var showArtistSheet = false
+    @State private var isScrubbing = false
+    @State private var scrubValue: Double = 0
+
+    var body: some View {
+        ZStack {
+            AmbientMeshBackground(
+                paletteHex: audio.currentTrack.paletteHex,
+                showRings: prefs.showAlbumRings,
+                energy: audio.currentEnergy
+            )
+
+            VStack(spacing: 12) {
+                topBar
+                modeSwitcher
+                LyricsStageRouterView(
+                    mode: visualMode,
+                    audio: audio,
+                    prefs: prefs,
+                    onTapCoverLyrics: {
+                        withAnimation(.spring) { visualMode = .amll }
+                    },
+                    onOpenArtist: { showArtistSheet = true }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                bottomControls
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 20)
+        }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showEQ) { EqualizerSheetView() }
+        .sheet(isPresented: $showQueue) { QueueSheetView() }
+        .sheet(isPresented: $showComments) { CommentsSheetView(track: audio.currentTrack) }
+        .sheet(isPresented: $showSleep) { SleepTimerSheetView() }
+        .sheet(isPresented: $showSourceSwitch) { SourceSwitchResolverSheet() }
+        .sheet(isPresented: $showQualityPicker) { QualityPickerSheetView() }
+        .sheet(isPresented: $showArtistSheet) {
+            TrackListSheetView(title: audio.currentTrack.artist, tracks: audio.queue)
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 34, height: 34)
+            }
+            Spacer()
+            Button { showSourceSwitch = true } label: {
+                HStack(spacing: 6) {
+                    if audio.isResolvingSource {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white)
+                    }
+                    Text(audio.activeSourceNotice ?? audio.currentTrack.sourceLabel)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .nlLiquidGlass(in: Capsule(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Button { prefs.showAlbumRings.toggle() } label: {
+                Image(systemName: "circle.circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(prefs.showAlbumRings ? Color.accentColor : .white.opacity(0.8))
+                    .frame(width: 34, height: 34)
+            }
+        }
+    }
+
+    private var modeSwitcher: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(LyricVisualMode.allCases) { mode in
+                    Button {
+                        withAnimation(.snappy) { visualMode = mode }
+                    } label: {
+                        Text(mode.rawValue)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(visualMode == mode ? .white : .white.opacity(0.62))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(visualMode == mode ? .white.opacity(0.22) : .clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(.white.opacity(0.10), in: Capsule())
+        }
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: 12) {
+            Slider(
+                value: Binding(
+                    get: { isScrubbing ? scrubValue : audio.currentTime },
+                    set: { scrubValue = $0 }
+                ),
+                in: 0...max(1, audio.duration),
+                onEditingChanged: { editing in
+                    isScrubbing = editing
+                    if !editing { audio.seek(to: scrubValue) }
+                }
+            )
+            .tint(.white)
+
+            HStack {
+                Text(formatTime(isScrubbing ? scrubValue : audio.currentTime))
+                Spacer()
+                Button { showQualityPicker = true } label: {
+                    Text(audio.activeQuality.shortBadge)
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text(formatTime(audio.duration))
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.65))
+
+            HStack {
+                Button { audio.loopMode = audio.loopMode.next() } label: {
+                    Image(systemName: audio.loopMode.sfSymbol)
+                        .font(.system(size: 19))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer()
+                Button { audio.previous() } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Button { audio.togglePlayPause() } label: {
+                    Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.white)
+                        .frame(width: 56, height: 56)
+                }
+                Spacer()
+                Button { audio.next() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Button { showQueue = true } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            .padding(.horizontal, 8)
+
+            HStack {
+                Button {
+                    withAnimation(.snappy) { visualMode = visualMode == .cover ? .amll : .cover }
+                } label: {
+                    Image(systemName: "quote.bubble")
+                }
+                Spacer()
+                Button { showEQ = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                Spacer()
+                Button { showComments = true } label: {
+                    Image(systemName: "bubble.left")
+                }
+                Spacer()
+                Button {
+                    let speeds: [Float] = [1.0, 1.25, 1.5, 0.75]
+                    let nextIdx = ((speeds.firstIndex(of: audio.playbackRate) ?? 0) + 1) % speeds.count
+                    audio.setSpeed(speeds[nextIdx])
+                } label: {
+                    Text(String(format: "%.2gx", audio.playbackRate))
+                        .font(.system(size: 13, weight: .bold))
+                }
+                Spacer()
+                Button { showSleep = true } label: {
+                    Image(systemName: "clock")
+                }
+                Spacer()
+                Button {
+                    Task {
+                        if let resolved = await SourceOrchestrator.shared.resolvePlayableStream(for: audio.currentTrack, expectedQuality: audio.activeQuality) {
+                            let lrc = audio.currentLyrics.lines.map(\.plainText).joined(separator: "\n")
+                            DownloadManager.shared.enqueue(track: audio.currentTrack, resolvedURL: resolved.url, quality: resolved.quality, lyrics: lrc)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                }
+            }
+            .font(.system(size: 18))
+            .foregroundStyle(.white.opacity(0.82))
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private func formatTime(_ sec: Double) -> String {
+        let s = max(0, Int(sec))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
